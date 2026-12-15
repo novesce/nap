@@ -98,7 +98,7 @@ pub fn sink(mainloop: &MainLoopRc, rate: u32) -> Result<(Node, CoreRc)> {
         &properties! {
             "factory.name" => "support.null-audio-sink",
             "node.name" => "pw-gpudap-sink",
-            "node.description" => "NAP Headphones",
+            "node.description" => "NAP Output",
             "media.class" => "Audio/Sink",
             "audio.channels" => "2",
             "audio.position" => "[ FL FR ]",

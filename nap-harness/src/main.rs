@@ -79,6 +79,7 @@ fn main() -> Result<()> {
         return audio::write_wav(&args.output, test.rate, &test.frames);
     }
 
+    nap_core::configure_backend()?;
     let path = args.input.context("missing input file")?;
     let dry = audio::read(&path).with_context(|| format!("reading {}", path.display()))?;
     let params = NapParams::load(&args.preset)?;

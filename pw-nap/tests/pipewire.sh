@@ -3,7 +3,11 @@
 # PipeWire command-line tools, WirePlumber 0.5+, and dbus-run-session.
 # NAP_TEST_SINK=1 exercises desktop routing with pipewire-pulse,
 # pactl, pacat, parec, Python 3 and timeout on the same private graph.
+# NAP_TEST_ROUTER=1 exercises the desktop service with simulated devices.
 set -euo pipefail
+if [[ ${NAP_TEST_ROUTER:-0} == 1 ]]; then
+    export NAP_QUANTUM=512
+fi
 export NAP_QUANTUM=${NAP_QUANTUM:-128}
 case $NAP_QUANTUM in
     64)  export FFT=256 CYCLES=2 DELAY=448 ;;
@@ -13,7 +17,11 @@ case $NAP_QUANTUM in
 esac
 cd "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 if [[ ${1:-} != --no-build ]]; then
-    cargo build --release -p pw-nap --bin pw-nap --example probe
+    if [[ ${NAP_TEST_ROUTER:-0} == 1 ]]; then
+        cargo build --release -p pw-nap -p nap-router --bins
+    else
+        cargo build --release -p pw-nap --bin pw-nap --example probe
+    fi
 fi
 target=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
 run=$(mktemp -d /tmp/nap-test.XXXXXXXX)
@@ -46,6 +54,8 @@ tests=$PWD/pw-nap/tests
 cd "$run"
 exec dbus-run-session -- bash -seu -o pipefail -- "$target/release" "$tests" <<'TEST'
 exe=$1/pw-nap
+backend=
+if [[ -n ${NAP_ZLUDA_DIR:-} ]]; then backend="backend=zluda "; fi
 cleanup() {
     local pid
     for pid in $(jobs -pr); do kill "$pid" 2>/dev/null || true; done
@@ -59,7 +69,7 @@ for _ in {1..100}; do
 done
 [[ -S $PIPEWIRE_RUNTIME_DIR/$PIPEWIRE_REMOTE ]] || { cat pipewire.log; exit 1; }
 wireplumber > wireplumber.log 2>&1 &
-if [[ ${NAP_TEST_SINK:-0} == 1 ]]; then
+if [[ ${NAP_TEST_SINK:-0} == 1 || ${NAP_TEST_ROUTER:-0} == 1 ]]; then
     source "$2/sink.inc.sh"
     exit 0
 fi
@@ -112,6 +122,6 @@ wait "$filter"
 awk -v q="$NAP_QUANTUM" '$9 ~ /^[0-9]+$/ && $9 != 0 { print; bad=1 }
      $NF == "pw-gpudap" && $1 == "R" && $3 == q && $4 == 48000 { count++ }
      END { print count, "active pw-top observations"; exit bad || count < 30 }' top.log
-tail -n 1 status.log | grep -Eq "^ok rate=48000 quantum=$NAP_QUANTUM latency_frames=$DELAY frames=[0-9]+ underruns=0 overruns=0 preset=tactile-spatial-balanced$"
+tail -n 1 status.log | grep -Eq "^ok rate=48000 quantum=$NAP_QUANTUM latency_frames=$DELAY frames=[0-9]+ underruns=0 overruns=0 ${backend}preset=tactile-spatial-balanced$"
 echo "PASS 30 seconds at 48 kHz, stereo $DELAY-frame latency and zero xruns"
 TEST

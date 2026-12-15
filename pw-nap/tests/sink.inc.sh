@@ -6,6 +6,21 @@ for _ in {1..100}; do
     [[ -S $PWD/pulse/native ]] && break
     sleep 0.05
 done
+[[ -S $PWD/pulse/native ]] || { cat pulse.log; exit 1; }
+python - <<'PY'
+import array, math, os
+tones = array.array('f')
+for i in range(48000):
+    x = math.sin(2 * math.pi * 1200 * i / 48000)
+    tones.extend([0.2 * x, 0.1 * x])
+with open('source.pcm', 'wb') as f:
+    for _ in range(90 if os.getenv('NAP_TEST_ROUTER') == '1' else 8):
+        tones.tofile(f)
+PY
+if [[ ${NAP_TEST_ROUTER:-0} == 1 ]]; then
+    source "$2/router.inc.sh"
+    return 0
+fi
 pactl load-module module-null-sink sink_name=TestHeadphones channels=2 rate=48000 \
     channel_map=front-left,front-right > module.log
 "$exe" --sink --preset bypass --fft-size "$FFT" --quantum "$NAP_QUANTUM" > filter.log 2>&1 &
@@ -26,15 +41,6 @@ done
 pactl set-default-sink pw-gpudap-sink
 sleep 0.2
 [[ $(pactl get-default-sink) == pw-gpudap-sink ]]
-python - <<'PY'
-import array, math
-tones = array.array('f')
-for i in range(48000):
-    x = math.sin(2 * math.pi * 1200 * i / 48000)
-    tones.extend([0.2 * x, 0.1 * x])
-with open('source.pcm', 'wb') as f:
-    (tones * 8).tofile(f)
-PY
 pacat --rate=48000 --channels=2 --format=float32le --playback --latency-msec=50 \
     source.pcm > pacat.log 2>&1 &
 sleep 0.5
@@ -70,7 +76,7 @@ peak = max(map(abs, samples))
 assert 0.05 < peak < 0.9 and abs(peak - 0.2) > 0.0001, peak
 PY
 "$exe" --status | tee status.log
-grep -q 'underruns=0 overruns=0 preset=apex' status.log
+grep -q "underruns=0 overruns=0 ${backend}preset=apex" status.log
 kill -TERM "$filter"
 wait "$filter"
 sleep 0.2

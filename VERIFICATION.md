@@ -8,6 +8,39 @@ driver 620.85.02 · CUDA 13.5 · PipeWire 1.6.12 · Rust 1.100.1
 9.33 ms had dropouts.** Use the default for music. The reported delays
 exclude Bluetooth, DAC buffering and the acoustics of the headphones.
 
+## Apex Clarity Deep and GPU backends
+
+The desktop release was checked with a fresh home directory, the built-in
+presets and no Swift Audio or EasyEffects installation. On NVIDIA the
+embedded Deep preset and the original JSON rendered **byte-identical WAV
+files** from the same 20-second [hybrid probe](tests/verify_hybrid.py).
+The desktop graph was also tested on an AMD Radeon 780M with
+[ZLUDA v7-preview.25](ZLUDA.md) and HIP/hipFFT from the Arch and CachyOS
+10.2 packages. Qt 6.12.1 ran the offscreen GUI tests.
+
+| 20-second Deep render, 48 kHz, 512-frame hop | RTX 5050 CUDA | Radeon 780M ZLUDA |
+|---|---:|---:|
+| Integrated loudness | −12.5542 LUFS | −12.5542 LUFS |
+| True peak | −1.7425 dBTP | −1.7425 dBTP |
+| p99 wall time per hop, representative run | 0.313 ms | 1.633 ms |
+| Hops exceeding 10.667 ms | 0 / 1,879 | 0 / 1,879 |
+
+The RMS difference between the two renders was 96.4 dB below the NVIDIA
+signal. Both backends chose the same parameter values for the laptop
+profile from nine candidates. The laptop GPU regression checks attenuation
+at 36 Hz, kick gain at 160 Hz and midrange level against the original.
+These are digital checks. They do not measure headphone response, speaker
+distortion, perceived bass or room acoustics.
+
+Both GPUs completed a 30-second hardware-disabled PipeWire test at 48 kHz
+and quantum 512 with 3,136 frames of graph latency and zero xruns.
+An earlier AMD run recorded one xrun on the test source. The NAP filter
+reported no underruns or overruns in that run. Results can change under load.
+The routing tests use simulated stereo outputs to check default changes,
+pinned streams, reconnections, idle switches and preset persistence.
+Qt tests use a simulated controller to click through the device and global
+scopes, playback selection, tuning and GPU dialogs.
+
 ## NAP Apex
 
 Two 48 kHz tests mixed quiet center and stereo tones at 1,677 and 3,929 Hz

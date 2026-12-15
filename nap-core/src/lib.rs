@@ -1,12 +1,14 @@
 //! Synchronous worker interface. PipeWire's RT thread must use the ring adapter.
+mod backend;
 mod design;
 mod live;
 mod pipeline;
 mod preset;
 mod room;
 
+pub use backend::{check_gpu, configure_backend, using_zluda};
 pub use live::{LiveEngine, PresetSender};
-pub use preset::{CompressorBand, EqBand, NapParams};
+pub use preset::{CompressorBand, EqBand, NapParams, PresetInfo};
 
 use anyhow::{Context, Result, ensure};
 use cudarc::driver::{CudaContext, CudaEvent, CudaGraph, CudaStream, PinnedHostSlice, sys};
@@ -71,7 +73,13 @@ impl Engine {
             "Sample rate must be 32000..192000 Hz"
         );
         let hop = fft_size / 4;
+        backend::require_backend()?;
         let ctx = CudaContext::new(0).context("Opening CUDA device 0")?;
+        let name = ctx.name().context("Querying the GPU name")?;
+        ensure!(
+            name.ends_with(" [ZLUDA]") == using_zluda(),
+            "GPU {name:?} does not match the requested backend. Check NAP_ZLUDA_DIR and LD_LIBRARY_PATH"
+        );
         // SAFETY: this private context wrapper and all its buffers use a
         // single stream; there are no cross-stream dependencies to record.
         unsafe { ctx.disable_event_tracking() };
@@ -82,6 +90,14 @@ impl Engine {
         let mut output = pinned(&ctx, 2 * hop)?;
         let event = || ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DEFAULT));
         let events = [event()?, event()?, event()?, event()?];
+        if using_zluda() {
+            // Prime hipFFT outside capture so first-use setup can allocate.
+            pipe.record(&stream)
+                .context("Warming up ZLUDA and hipFFT")?;
+            // Even silence advances the sub-octave oscillator. Discard this
+            // preparation hop so both backends start at the same phase.
+            pipe.reset_history(&stream)?;
+        }
         stream.synchronize()?;
         let replay = Replay::capture(&stream, || pipe.record(&stream))?;
         // Pinned addresses stay fixed for the life of this second graph.
@@ -192,7 +208,11 @@ impl Replay {
         let graph = stream.end_capture(sys::CUgraphInstantiate_flags(0));
         capture.context("Recording the GPU pipeline")?;
         let replay = Replay(graph?.context("Empty CUDA graph")?);
-        replay.0.upload()?;
+        // ZLUDA v7-preview.25 implements instantiate and launch, but lacks
+        // cuGraphUpload. Engine startup already runs both graphs on silence.
+        if !using_zluda() {
+            replay.0.upload()?;
+        }
         Ok(replay)
     }
 }

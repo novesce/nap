@@ -1,0 +1,13 @@
+[package]
+name = "nap-tune"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+nap-core = { path = "../nap-core" }
+clap = { version = "4", features = ["derive"] }

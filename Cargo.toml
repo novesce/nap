@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["nap-core", "nap-harness", "pw-nap"]
+members = ["nap-core", "nap-harness", "pw-nap", "nap-router", "nap-gui", "nap-tune"]
+default-members = ["nap-core", "nap-harness", "pw-nap", "nap-router", "nap-tune"]
 
 [workspace.package]
 version = "0.1.0"

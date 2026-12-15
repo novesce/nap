@@ -58,6 +58,20 @@ fn gains(p: &NapParams, hz: f64, rate: f64) -> [f32; 4] {
     db.map(|g| 10f64.powf(g.clamp(-100., 24.) / 20.) as f32)
 }
 
+/// Log-spaced static L/R EQ preview (20 Hz..20 kHz at 48 kHz).
+/// Excludes the mid/side, adaptive, dynamics and spatial processing.
+pub(crate) fn preview(p: &NapParams) -> Vec<f32> {
+    (0..=180)
+        .map(|i| {
+            if p.bypass {
+                return 0.;
+            }
+            let [l, r, _, _] = gains(p, 20. * 1000f64.powf(i as f64 / 180.), 48000.);
+            10. * (l * r).log10()
+        })
+        .collect()
+}
+
 pub(crate) const BANDS: usize = 40;
 
 // Frequency and raw relative target from the phone's ieq_balanced configuration.

@@ -125,6 +125,12 @@ impl Pipeline {
         s.memcpy_htod(&table, &mut self.table)?;
         s.memcpy_htod(&ir, &mut self.ir)?;
         s.memcpy_htod(&controls, &mut self.params)?;
+        self.reset_history(s)?;
+        s.synchronize()?;
+        Ok(true)
+    }
+
+    pub(crate) fn reset_history(&mut self, s: &Arc<CudaStream>) -> Result<()> {
         s.memset_zeros(&mut self.tick)?;
         s.memset_zeros(&mut self.stats)?;
         s.memset_zeros(&mut self.bands)?;
@@ -134,8 +140,7 @@ impl Pipeline {
         s.memset_zeros(&mut self.state)?;
         s.memset_zeros(&mut self.tail)?;
         s.memset_zeros(&mut self.previous)?;
-        s.synchronize()?;
-        Ok(true)
+        Ok(())
     }
 
     pub(crate) fn record(&mut self, s: &Arc<CudaStream>) -> Result<()> {

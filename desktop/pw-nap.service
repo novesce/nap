@@ -1,13 +1,14 @@
 [Unit]
-Description=NAP — Novesce Audio Processor (headphone routing)
+Description=NAP — Novesce Audio Processor (stereo output routing)
 Wants=pipewire-pulse.service wireplumber.service
 After=pipewire-pulse.service wireplumber.service
 StartLimitIntervalSec=60
 StartLimitBurst=6
 
 [Service]
-EnvironmentFile=-%h/.config/gpudap/headphones.conf
-EnvironmentFile=-%h/.config/nap/headphones.conf
+EnvironmentFile=-%E/gpudap/headphones.conf
+EnvironmentFile=-%E/nap/headphones.conf
+EnvironmentFile=-%E/nap/gpu.conf
 ExecStart=%h/.local/bin/nap-headphones
 Restart=on-failure
 RestartSec=3

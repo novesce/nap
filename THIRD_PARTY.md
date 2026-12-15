@@ -25,5 +25,8 @@ vendor audio libraries or Atmos object decoder.
 ## Dependencies
 
 The Rust workspace pins crate versions in [Cargo.lock](Cargo.lock). The
-CUDA toolkit, NVIDIA driver, PipeWire and libmysofa are installed separately.
+CUDA toolkit, NVIDIA driver, PipeWire, libmysofa and optional Qt 6
+libraries are installed separately. The optional AMD backend uses external
+[ZLUDA](https://github.com/vosen/ZLUDA) and ROCm libraries. NAP does not
+bundle these drivers or runtimes.
 Their licenses remain with their respective projects.

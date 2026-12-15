@@ -1,87 +1,183 @@
 # NAP — Novesce Audio Processor
 
-NAP is a standalone stereo audio processor for Linux and NVIDIA GPUs.
-Use **pw-nap** for live PipeWire playback or **nap-harness** to render
-WAV and FLAC files and compare the processed signal with the original.
+NAP processes stereo audio on Linux using native NVIDIA CUDA or
+[AMD GPUs through ZLUDA](ZLUDA.md). The desktop app, routing service,
+tuner and processing engine are written in Rust, with a Qt 6 Quick
+interface and CUDA DSP kernels. NAP runs independently of Swift Audio
+and EasyEffects.
 
-Both tools include seven presets, a 40-band adaptive equalizer, sub-octave
-synthesis, transient shaping, stereo convolution and a true-peak limiter.
-The Tactile Spatial impulse is built in. **You can build and run NAP without
-Swift Audio or EasyEffects.**
+**Apex Clarity Deep** is the default for new desktop installations.
+Choose from eight built-in presets, set a default for every device or
+save a different sound for your speakers, headphones and earbuds.
+Closing the app leaves the audio service running.
 
-[Installation](#install-on-arch-or-cachyos) · [Presets](#presets) · [Latency](#latency) · [Test results](VERIFICATION.md) · [GPLv3](LICENSE)
+[Install](#install-on-arch-or-cachyos) · [Devices](#devices-and-presets) · [GPU tuning](#tune-a-device) · [AMD setup](ZLUDA.md) · [Latency](#latency) · [Tests](VERIFICATION.md) · [GPLv3](LICENSE)
+
+![NAP showing Apex Clarity Deep on example stereo outputs](desktop/nap.png)
 
 ## Install on Arch or CachyOS
 
-You need a working NVIDIA driver with CUDA 13 support, a GPU that can run
-`compute_75` PTX and a current Rust toolchain. If you already use rustup,
-omit `rust` from the package command. Run the installer as your normal user.
+Use your normal account for the installer. You need a current Rust
+toolchain, the CUDA toolkit to compile PTX and a working GPU runtime.
+If you already use rustup, omit `rust` from the package list. These
+steps assume a PipeWire desktop with WirePlumber and systemd user services.
 
 ```bash
-sudo pacman -S --needed git base-devel rust pkgconf clang-libs cuda libmysofa libpipewire pipewire wireplumber
+sudo pacman -S --needed git base-devel rust pkgconf clang-libs cuda libmysofa libpipewire pipewire wireplumber pipewire-pulse libpulse qt6-base qt6-declarative qt6-svg
 git clone https://github.com/novesce/nap.git
 cd nap
 export CUDA_PATH=/opt/cuda
 export PATH="$CUDA_PATH/bin:$PATH"
-nvidia-smi
 nvcc --version
-./install.sh
 ```
 
-The installer builds the release binaries with the locked dependencies
-and installs them under `~/.local/bin`. To build only, run
-`cargo build --release --locked`. Set `NVCC` to an absolute path if needed.
-The Rust engine uses the CUDA driver, cuFFT and libmysofa. The DSP runs on
-the GPU. Python is only needed for the optional headphone router and some tests.
-
-### Automatic Bluetooth headphone routing
-
-For a PipeWire desktop with WirePlumber, pipewire-pulse and systemd user
-services, select your physical stereo Bluetooth headphones as the default
-output first. Run these commands after installation.
+**NVIDIA** requires a CUDA 13 driver, cuFFT and a GPU capable of running
+`compute_75` PTX. Verify your driver with `nvidia-smi`.
+**AMD** users should follow the [ZLUDA setup and GPU probe](ZLUDA.md)
+before enabling playback. The CPU brand does not determine the backend.
+The Qt desktop requires Qt 6 Quick Controls, dialogs and layouts, which
+the tested Arch packages provide through `qt6-declarative`.
 
 ```bash
-sudo pacman -S --needed python pipewire-pulse libpulse
-./install.sh --no-build --headphones
-~/.local/bin/pw-nap --status
+./install.sh --gui
+~/.local/bin/pw-nap --check-gpu  # for AMD, set NAP_ZLUDA_DIR as described in ZLUDA.md
+./install.sh --no-build --gui --outputs
+~/.local/bin/nap-gui
 ```
 
-The [router](desktop/nap-headphones) starts at login. When the configured
-headphones connect, it links **NAP Headphones** to the CUDA filter and both
-outputs to the device. It releases the filter when they disconnect. It
-leaves other physical outputs alone. Use a single automatic playback
-processor to avoid processing the same stream twice.
+You can also run `./install.sh --gui --outputs` in one step on a configured
+machine. Look for **NAP** in your application menu. **--outputs** enables
+automatic routing at login and resets a previously pinned output to
+Automatic. It preserves preset assignments. On upgrades, restart the
+existing service once to load the new binaries. A restart briefly interrupts audio.
 
-Connection settings live in `~/.config/nap/headphones.conf`. To start with
-Apex on every connection, set `NAP_PRESET=apex` in that file, keep your
-device line and run `systemctl --user restart pw-nap.service`. A live switch
-lasts until the next connection or service restart.
+* `./install.sh` installs the CLI tools under `~/.local/bin`. Building without
+  the GUI needs no Qt packages. Set `NVCC` or `QMAKE` if the compiler or Qt 6
+  qmake has a different location. The default Qt command is `qmake6`.
+* `./install.sh --gui` adds the application and service definition. To keep
+  playback unchanged, leave **Start NAP at login** off. This checkbox also
+  starts or stops the service immediately.
+* `./install.sh --headphones` retains a previous selection or pins the current
+  physical stereo Bluetooth output on a fresh installation.
+
+## Devices and presets
+
+**Preset scope** selects whose settings you are editing. Choose an output,
+pick a preset and click **Apply to device**. Music keeps playing on the
+current output. **Use default** removes that device's override. Select
+**All devices** to change the default. If overrides exist, **Set default**
+keeps them, while **Apply to all** asks before replacing them, including
+overrides for disconnected devices.
+
+**Playback output** selects where the sound goes. Automatic follows the
+desktop output and newly connected accessories. It can fall back to the
+laptop speakers when headphones disconnect. Pin one output to release NAP
+when it disconnects. The desktop can still play directly through another
+device. **Bypass** temporarily disables processing with the same delay.
+**Restore** loads the current output's assigned preset.
+
+The [router](nap-router/src/service.rs) links **NAP Output** to one physical
+stereo output at a time. It recognizes Bluetooth stereo, built-in speakers,
+analog jacks, USB and HDMI/DisplayPort sinks exposed by BlueZ or ALSA with
+front-left and front-right channels. It preserves streams explicitly pinned
+to other physical devices. Inactive ports, mono, call profiles, surround
+and virtual sinks are excluded. Switch the card to stereo first if needed.
+NAP leaves profiles, codecs, mute state and device volume alone. Use one
+automatic playback processor at a time to avoid double processing.
+
+The EQ preview shows the mean left/right static filter gain in dB at 48 kHz.
+Mid/side EQ, dynamics, adaptive Music EQ, spatial processing and the physical
+speaker or headphone response are outside this graph.
+
+## Tune a device
+
+**Processing GPU** appears when NAP finds ZLUDA in `~/.local/opt/zluda`
+or a path recorded in `~/.config/nap/gpu.conf`. Choose **NVIDIA · CUDA**
+or **AMD · ZLUDA** and confirm to test that backend and restart the
+running audio service. This selection applies to playback and the tuner
+across devices. Each output still has its own preset.
+
+1. Select the device and an original preset. Check the device type inferred
+   from the active output. Correct it if needed.
+2. Optionally add a measured response CSV. Click **Analyze preset** to
+   render a reference and nine candidates on the selected GPU. NAP uses
+   an internal multitone and kick probe at 48 kHz. It plays no test tones
+   and opens no microphone.
+3. Review the digital probe peak and bass relative to the midrange.
+   **Save to device** creates a local preset and assigns it only to that
+   output. **Discard** leaves the assignment alone. Start from an original
+   preset for each analysis to avoid stacking corrections.
+
+The headphone target preserves the original bass balance within limits.
+Earbuds get more conservative sub-bass and width. Speaker profiles remove
+headphone-specific spatial cues. Laptop mode rolls off deep bass and targets
+kick around 160 Hz. **Without a CSV, two devices of the same type can get
+the same tuning.** A device name cannot reveal acoustic response, fit,
+speaker excursion or room acoustics. Listen at a comfortable volume.
+
+For measured correction, provide a local CSV of the device's response
+**before NAP, relative to your chosen acoustic target**. Positive values
+mean louder than desired. The following numbers illustrate the format only.
+
+```csv
+hz,error_db
+40,-1.2
+160,2.0
+1000,0
+5000,1.3
+12000,-0.5
+```
+
+Use at least two rows in strictly increasing order, 20–20,000 Hz and
+−40 to +40 dB, up to 2 MiB. Span at least one [probe frequency](nap-tune/src/probe.rs).
+NAP smooths the error across ±⅓ octave, targets 60% compensation and caps
+each correction target at ±3 dB. It avoids low-frequency boosts below
+150 Hz for laptops and 60 Hz for speakers. The reported score reflects
+agreement with a digital target. It cannot rate perceived sound quality.
+
+## Terminal controls
+
+Run `nap-headphones --list-outputs` to find a stable device ID. Bluetooth
+IDs ignore the changing connection suffix. Analog IDs include the active
+port so the jack and built-in speakers can have different presets.
 
 ```bash
-~/.local/bin/pw-nap --switch tactile-spatial-balanced
-~/.local/bin/pw-nap --switch samsung-music-tactile
-~/.local/bin/pw-nap --switch apex
-systemctl --user status pw-nap.service
+export PATH="$HOME/.local/bin:$PATH"
+pw-nap --list-presets
+nap-headphones --list-outputs
+nap-headphones --set-output auto
+nap-headphones --set-preset apex-clarity-deep
+# Replace DEVICE_ID with an ID from --list-outputs
+nap-headphones --set-preset apex --device 'DEVICE_ID'
+nap-headphones --clear-preset 'DEVICE_ID'
+nap-tune --preset apex-clarity-deep --profile laptop
+pw-nap --status
+pw-nap --switch bypass
+pw-nap --switch apex-clarity-deep
 ```
 
-To return to direct playback, run `systemctl --user stop pw-nap.service`.
-Use `disable --now` in place of `stop` to disable login startup too. To
-restore the service, use `systemctl --user enable --now pw-nap.service`.
-Upgrades from gpudap that already use `pw-gpudap.service` retain that unit
-name. The internal PipeWire node IDs and control socket also remain stable
-so saved routes and existing controllers keep working.
+`--switch` is temporary. Router changes persist in
+`~/.config/nap/headphones.conf` and tuned presets in `~/.config/nap/presets/`.
+`nap-headphones --set-preset apex-clarity-deep --all` clears all device
+overrides. To enable processing at login, use
+`systemctl --user enable --now pw-nap.service`. To return to direct playback
+and disable login startup, use `systemctl --user disable --now pw-nap.service`.
+Older installations keep the unit name `pw-gpudap.service`, existing
+PipeWire node IDs and control socket.
 
-If sound goes silent, check headphone volume and test direct playback.
-If direct playback is silent too, pause playback and temporarily select
-the SBC profile in your sound settings before returning to AAC. Check the
-volume before resuming. GPU counters cannot confirm Bluetooth delivery.
+If audio goes silent, check the physical output volume and try direct
+playback. With Bluetooth, pause playback and test the SBC profile before
+returning to AAC. Check the volume before resuming. GPU counters cannot
+confirm Bluetooth delivery.
+
 
 ## Presets
 
 | ID | Tuning |
 |---|---|
+| [`apex-clarity-deep`](presets/apex-clarity-deep.json) | Deep kick, sub-octave bass and Tactile Spatial with extra vocal and stereo detail. Desktop default. |
 | [`apex`](presets/apex.json) | Music + Tactile Spatial with steadier quiet parts during heavy bass and selective stereo lift. |
-| `samsung-music-tactile` | Music-inspired adaptive EQ, strong bass and the built-in spatial response. Headphone service default. |
+| `samsung-music-tactile` | Music-inspired adaptive EQ, strong bass and the built-in spatial response. |
 | `tactile-spatial-balanced` | Focused bass, transient shaping and lightweight stereo cues. Standalone CLI default. |
 | `dap-music` | Gentle bass shelf with modest stereo widening. |
 | `dap-dynamic` | Stronger leveling and attack, with a wider stereo image. |
@@ -308,18 +404,20 @@ mkdir -p ~/.config/nap/presets
 
 ## Verification
 
-Run from the repository root on a machine with a CUDA device.
+Run from the repository root with Qt 6 and a working native CUDA device.
 
 ```bash
 sudo pacman -S --needed jq dbus python python-numpy ffmpeg libpulse pipewire-pulse
-cargo fmt --check
+cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo build --release --locked
-cargo test --release --locked
+cargo build --workspace --release --locked
+cargo test --workspace --release --locked -- --test-threads=1
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software /usr/lib/qt6/bin/qmltestrunner -input nap-gui/tests
 python tests/verify_hybrid.py
 python tests/verify_apex.py
 python tests/verify_apex.py --swept
 python tests/listen/build.py
+NAP_TEST_ROUTER=1 pw-nap/tests/pipewire.sh
 NAP_TEST_SINK=1 NAP_QUANTUM=512 pw-nap/tests/pipewire.sh
 NAP_QUANTUM=512 pw-nap/tests/pipewire.sh
 ```

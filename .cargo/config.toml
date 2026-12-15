@@ -1,0 +1,3 @@
+# Some desktops provide Qt 5 and Qt 6 under different qmake names.
+[env]
+QMAKE = { value = "qmake6", force = false }

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NAP
+GenericName=Novesce Audio Processor
+Comment=Choose a playback device, assign presets and tune stereo sound
+Exec=nap-gui
+Icon=nap-gui
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;Qt;
+Keywords=PipeWire;Novesce;Audio;Equalizer;DSP;Headphones;Speakers;
+StartupNotify=true

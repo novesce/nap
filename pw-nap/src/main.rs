@@ -22,7 +22,13 @@ struct Options {
     /// Native or EasyEffects preset name or JSON path.
     #[arg(long, default_value = "tactile-spatial-balanced")]
     preset: String,
-    /// Create the NAP Headphones virtual sink. Link its monitors to this filter, then to a device.
+    /// List built-in and native presets as JSON without connecting to PipeWire or CUDA.
+    #[arg(long, exclusive = true)]
+    list_presets: bool,
+    /// Check GPU stereo processing offline, without opening PipeWire.
+    #[arg(long, exclusive = true)]
+    check_gpu: bool,
+    /// Create the NAP Output virtual sink. Link its monitors to this filter, then to a device.
     #[arg(long, conflicts_with_all = ["status", "switch"])]
     sink: bool,
     /// FFT length with a quarter-window hop. Use 256 for low latency.
@@ -69,6 +75,16 @@ fn worker_priority(priority: i32) {
 
 fn main() -> Result<()> {
     let options = Options::parse();
+    if options.list_presets {
+        println!("{}", serde_json::to_string(&nap_core::PresetInfo::list())?);
+        return Ok(());
+    }
+    if options.check_gpu {
+        nap_core::configure_backend()?;
+        let device = nap_core::check_gpu(options.fft_size, options.sample_rate)?;
+        println!("PASS offline and live stereo GPU graphs on {device}");
+        return Ok(());
+    }
     let path = control::socket_path(options.socket)?;
     if options.status || options.switch.is_some() {
         return control::request(&path, options.switch);
@@ -91,6 +107,9 @@ fn main() -> Result<()> {
         "unsupported sample rate"
     );
 
+    nap_core::configure_backend()?;
+    // Install the loop's signal mask before HIP starts any worker threads.
+    // They must inherit it for SIGTERM to reach the signalfd on shutdown.
     pipewire::init();
     let mainloop = MainLoopRc::new(None)?;
     let running = Rc::new(Cell::new(true));
@@ -100,6 +119,11 @@ fn main() -> Result<()> {
             .loop_()
             .add_signal_local(signal, move || flag.set(false))
     });
+    if nap_core::using_zluda() {
+        let device = nap_core::check_gpu(format.fft, format.rate)
+            .context("Checking ZLUDA before connecting to PipeWire")?;
+        eprintln!("pw-nap: verified stereo GPU processing on {device}");
+    }
     let socket = control::Socket::bind(&path)?;
     let engine = format.prepare(&options.preset)?;
     let algorithm = engine.latency_frames();

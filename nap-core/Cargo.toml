@@ -13,7 +13,8 @@ serde_json.workspace = true
 hound = "3.5"
 rtrb = "0.4"
 rustfft = "6.4"
-cudarc = { version = "=0.19.10", default-features = false, features = ["std","driver","nvrtc","cufft","cuda-13040","dynamic-linking"] }
+cudarc = { version = "=0.19.10", default-features = false, features = ["std","driver","nvrtc","cufft","cuda-13040","dynamic-loading"] }
+libloading = "0.9"
 
 [dev-dependencies]
 stats_alloc = "0.1"

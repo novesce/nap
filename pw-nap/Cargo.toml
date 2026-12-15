@@ -13,3 +13,4 @@ nap-core = { path = "../nap-core" }
 libc = "0.2"
 pipewire = "0.10.1"
 rtrb = "0.4"
+serde_json.workspace = true

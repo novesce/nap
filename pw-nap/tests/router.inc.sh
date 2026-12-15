@@ -1,0 +1,182 @@
+# Sourced from sink.inc.sh inside pipewire.sh's software-only D-Bus session.
+[[ ${PIPEWIRE_REMOTE:-} == nap-test && $PWD == /tmp/nap-test.* &&
+   $HOME == "$PWD" && $XDG_CONFIG_HOME == "$PWD/config" &&
+   $PIPEWIRE_RUNTIME_DIR == "$PWD" && $PULSE_SERVER == "unix:$PWD/pulse/native" ]] || exit 2
+unset NAP_DEVICE NAP_PRESET
+router=$1/nap-headphones
+virtual=pw-gpudap-sink
+speaker=alsa_output.pci-test.analog-stereo
+hdmi=alsa_output.pci-test.hdmi-stereo
+bt=bluez_output.00_00_00_00_00_99
+deep=apex-clarity-deep
+
+add_sink() {
+    pactl load-module module-null-sink sink_name="$1" channels=2 rate=48000 \
+        channel_map=front-left,front-right
+}
+start_router() {
+    # Simulate a user unit that inherited an old EnvironmentFile at login.
+    NAP_DEVICE="$hdmi" NAP_PRESET=bypass "$router" >> router.log 2>&1 &
+    service=$!
+}
+stop_router() {
+    kill -TERM "$service"
+    wait "$service"
+    [[ $(pw-link -io) != *pw-gpudap* ]]
+}
+await() {
+    for _ in {1..100}; do
+        kill -0 "$service" || break
+        if "$@"; then return 0; fi
+        sleep 0.1
+    done
+    echo "Timed out waiting for $*" >&2
+    cat router.log >&2
+    "$router" --list-outputs >&2 || true
+    pw-link -l >&2
+    return 1
+}
+
+# Compare every stereo edge, including the stream pinned to a different
+# output. A dry path, feedback loop, swapped channels or stale link fails.
+routed() {
+    local sink=$1 selection=$2 preset=$3 id=$1 c
+    if [[ $sink == "$bt".* ]]; then id=$bt; fi
+    [[ $(pactl get-default-sink) == "$virtual" ]] || return 1
+    for c in FL FR; do
+        echo "TestPlayer:output_$c $virtual:playback_$c"
+        echo "$virtual:monitor_$c pw-gpudap:input_$c"
+        echo "pw-gpudap:output_$c $sink:playback_$c"
+        if [[ -n $hdmi ]]; then echo "TestOther:output_$c $hdmi:playback_$c"; fi
+    done | sort > expected.links
+    pw-link -l | awk '/^[^ ]/ {src=$1} $1=="|->" {print src,$2}' | sort > actual.links
+    cmp -s expected.links actual.links || return 1
+    "$exe" --status > status.log 2>&1 && grep -q " preset=$preset$" status.log || return 1
+    "$router" --list-outputs > outputs.json &&
+        jq -e --arg id "$id" --arg selection "$selection" --arg virtual "$virtual" '
+            .active == $id and .selected == $selection and
+            any(.outputs[]; .id == $id) and all(.outputs[]; .id != $virtual)
+        ' outputs.json > /dev/null
+}
+disconnected() {
+    [[ $(pw-link -io) != *pw-gpudap* ]] &&
+        "$router" --list-outputs | jq -e --arg id "$bt" '
+            .selected == $id and .active == "" and all(.outputs[]; .id != $id)
+        ' > /dev/null
+}
+capture() {
+    sleep 0.3 # let the live preset crossfade finish
+    timeout 0.6 parec --rate=48000 --channels=2 --format=float32le --raw --latency-msec=60 \
+        -d "$1.monitor" > "$2.pcm" || [[ $? == 124 ]]
+}
+
+mkdir -p "$XDG_CONFIG_HOME/nap"
+config=$XDG_CONFIG_HOME/nap/headphones.conf
+printf 'NAP_DEVICE=auto\nNAP_PRESET=bypass\n# keep my settings\n' > "$config"
+add_sink "$speaker" > module.log
+other=$(add_sink "$hdmi")
+pactl set-default-sink "$speaker"
+
+# The GUI can assign presets before the router starts. Invalid requests
+# must not modify any setting or start a CUDA process.
+"$router" --set-preset "$deep"
+"$router" --set-preset bypass --device "$hdmi"
+grep -qx '# keep my settings' "$config"
+cp "$config" expected.conf
+if "$router" --set-preset does-not-exist 2> invalid.log ||
+   "$router" --set-output "$virtual" 2>> invalid.log; then
+    echo "Invalid preset or output accepted" >&2
+    exit 1
+fi
+cmp expected.conf "$config"
+"$router" --list-outputs | jq -e --arg hdmi "$hdmi" --arg deep "$deep" '
+    .active == "" and .preset == $deep and .overrides[$hdmi] == "bypass"
+' > /dev/null
+[[ $(pw-link -io) != *pw-gpudap* ]]
+
+play=(pacat --rate=48000 --channels=2 --format=float32le --playback --latency-msec=50)
+"${play[@]}" --property=node.name=TestPlayer source.pcm > player.log 2>&1 &
+player=$!
+"${play[@]}" --property=node.name=TestOther -d "$hdmi" /dev/zero > other.log 2>&1 &
+pinned=$!
+start_router
+await routed "$speaker" auto "$deep"
+jq -e --arg a "$speaker" --arg b "$hdmi" '
+    ([.outputs[].id] | sort) == ([$a, $b] | sort) and
+    all(.outputs[]; (.name | length) > 0 and (.kind | length) > 0 and has("profile"))
+' outputs.json > /dev/null
+"$router" --set-preset apex --device "$hdmi"
+await routed "$speaker" auto "$deep"
+"$router" --clear-preset "$hdmi"
+await routed "$speaker" auto "$deep"
+
+# Auto tracks hotplug and changes to the desktop's physical default.
+wireless=$(add_sink "$bt.1")
+await routed "$bt.1" auto "$deep"
+capture "$bt.1" deep
+"$router" --set-preset bypass --device "$bt"
+await routed "$bt.1" auto bypass
+capture "$bt.1" bypass
+python - <<'PY'
+from array import array
+for mode in ('deep', 'bypass'):
+    with open(mode + '.pcm', 'rb') as f:
+        samples = array('f', f.read())
+    assert len(samples) > 24000
+    for ch, dry in enumerate([0.2, 0.1]):
+        peak = max(map(abs, samples[ch::2]))
+        if mode == 'bypass':
+            assert abs(peak - dry) < 0.0001, (ch, peak)
+        else:
+            assert 0.01 < peak < 1 and abs(peak - dry) > 0.0001, (ch, peak)
+PY
+"$router" --set-preset apex
+await routed "$bt.1" auto bypass
+jq -e --arg id "$bt" '.preset == "apex" and .overrides[$id] == "bypass"' outputs.json >/dev/null
+pactl set-default-sink "$speaker"
+await routed "$speaker" auto apex
+
+# Pin a specific output, restart the service and reconnect the same
+# Bluetooth device with a different PipeWire instance number.
+"$router" --set-output "$bt"
+await routed "$bt.1" "$bt" bypass
+pactl set-default-sink "$speaker"
+sleep 0.2
+"$router" --set-output "$bt"
+await routed "$bt.1" "$bt" bypass
+stop_router
+start_router
+await routed "$bt.1" "$bt" bypass
+pactl unload-module "$wireless"
+await disconnected
+wireless=$(add_sink "$bt.2")
+await routed "$bt.2" "$bt" bypass
+"$router" --clear-preset "$bt"
+await routed "$bt.2" "$bt" apex
+"$router" --set-preset bypass --device "$bt"
+await routed "$bt.2" "$bt" bypass
+"$router" --set-preset "$deep" --all
+await routed "$bt.2" "$bt" "$deep"
+jq -e --arg deep "$deep" '.overrides == {} and .preset == $deep' outputs.json > /dev/null
+
+kill "$pinned"
+wait "$pinned" || true
+pactl unload-module "$other"
+hdmi=
+"$router" --set-output auto
+await routed "$bt.2" auto "$deep"
+pactl unload-module "$wireless"
+await routed "$speaker" auto "$deep"
+
+# No audio callbacks are running. Rapid preset changes, including an
+# explicit reload, must finish without waiting for a player to resume.
+kill "$player"
+wait "$player" || true
+sleep 0.3
+for id in bypass apex apex "$deep"; do
+    "$router" --set-preset "$id"
+    "$exe" --status | grep -q " preset=$id$"
+done
+stop_router
+[[ $(pactl get-default-sink) == "$speaker" ]]
+echo "PASS auto and pinned stereo routing, live and idle DSP, saved per-device presets and hotplug"

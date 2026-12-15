@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -156,7 +157,11 @@ fn neutral() -> NapParams {
 }
 
 const BALANCED: &str = include_str!("../../presets/tactile-spatial-balanced.json");
-const BUILTINS: [(&str, &str); 7] = [
+const BUILTINS: [(&str, &str); 8] = [
+    (
+        "apex-clarity-deep",
+        include_str!("../../presets/apex-clarity-deep.json"),
+    ),
     ("apex", include_str!("../../presets/apex.json")),
     ("tactile-spatial-balanced", BALANCED),
     (
@@ -174,6 +179,31 @@ const BUILTINS: [(&str, &str); 7] = [
     ),
     ("bypass", include_str!("../../presets/bypass.json")),
 ];
+
+/// A selectable preset and its display controls, excluding paths to local files.
+#[derive(Debug, Serialize)]
+pub struct PresetInfo {
+    pub curve_db: Vec<f32>,
+    pub id: String,
+    pub name: String,
+    pub built_in: bool,
+    pub bypass: bool,
+    pub sub_bass: f32,
+    pub width: f32,
+    pub music_eq: f32,
+    pub spatial_detail: f32,
+    pub bass_headroom: f32,
+    pub ceiling_db: f32,
+    pub tactile_spatial: bool,
+    pub eq: Vec<EqBand>,
+}
+
+impl PresetInfo {
+    /// Discover valid native tunings by ID without starting the audio engine.
+    pub fn list() -> Vec<Self> {
+        PresetPaths::discover().list()
+    }
+}
 
 impl Default for NapParams {
     fn default() -> Self {
@@ -333,6 +363,85 @@ impl PresetPaths {
         paths
     }
 
+    fn list(&self) -> Vec<PresetInfo> {
+        let mut custom = BTreeSet::new();
+        for dir in &self.native {
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let filename = entry.file_name();
+                let Some(id) = filename.to_str().and_then(|s| s.strip_suffix(".json")) else {
+                    continue;
+                };
+                // Only advertise IDs usable as single control arguments and filenames.
+                if !id.is_empty()
+                    && !id.starts_with(['.', '-'])
+                    && !id.ends_with(".json")
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                {
+                    custom.insert(id.to_owned());
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        for (id, _) in BUILTINS {
+            custom.remove(id);
+            ids.push(id.to_owned());
+        }
+        ids.into_iter()
+            .chain(custom)
+            .filter_map(|id| {
+                // A malformed override must not advertise an unreachable built-in.
+                let (p, built_in) = self.native_preset(&id).ok()??;
+                Some(PresetInfo {
+                    curve_db: crate::design::preview(&p),
+                    id,
+                    name: p.name,
+                    built_in,
+                    bypass: p.bypass,
+                    sub_bass: p.sub_bass,
+                    width: p.width,
+                    music_eq: p.music_eq,
+                    spatial_detail: p.spatial_detail,
+                    bass_headroom: p.bass_headroom,
+                    ceiling_db: p.ceiling_db,
+                    tactile_spatial: p.tactile_spatial,
+                    eq: p.eq,
+                })
+            })
+            .collect()
+    }
+
+    fn native_preset(&self, stem: &str) -> Result<Option<(NapParams, bool)>> {
+        let embedded = BUILTINS
+            .iter()
+            .find(|(id, _)| *id == stem)
+            .map(|(_, contents)| *contents);
+        let file = format!("{stem}.json");
+        for dir in &self.native {
+            let path = dir.join(&file);
+            if path.is_file() {
+                // In a source checkout ./presets also contains the embedded files.
+                if dir == Path::new("presets")
+                    && let Some(contents) = embedded
+                    && fs::read(&path)? == contents.as_bytes()
+                {
+                    break;
+                }
+                return Ok(Some((self.read(&path)?, false)));
+            }
+        }
+        let Some(contents) = embedded else {
+            return Ok(None);
+        };
+        let params: NapParams = serde_json::from_str(contents)?;
+        params.validate()?;
+        Ok(Some((params, true)))
+    }
+
     fn load(&self, name: &str) -> Result<NapParams> {
         ensure!(
             !name.trim().is_empty(),
@@ -343,20 +452,10 @@ impl PresetPaths {
             return self.read(direct);
         }
         let stem = name.strip_suffix(".json").unwrap_or(name);
+        if let Some((params, _)) = self.native_preset(stem)? {
+            return Ok(params);
+        }
         let file = format!("{stem}.json");
-        for dir in &self.native {
-            let path = dir.join(&file);
-            if path.is_file() {
-                return self.read(&path);
-            }
-        }
-        for (slug, contents) in BUILTINS {
-            if stem == slug {
-                let params: NapParams = serde_json::from_str(contents)?;
-                params.validate()?;
-                return Ok(params);
-            }
-        }
         for root in &self.effects {
             let path = root.join("output").join(&file);
             if path.is_file() {
@@ -704,6 +803,76 @@ mod tests {
             paths.load("tactile-spatial-balanced")?,
             NapParams::default()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn clarity_deep_embeds_the_spatial_and_three_band_bass_controls() -> Result<()> {
+        let paths = PresetPaths::default();
+        let p = paths.load("apex-clarity-deep")?;
+        assert_eq!(p.name, "NAP Apex Clarity Deep");
+        assert!(p.tactile_spatial && p.ir.is_none());
+        assert_eq!((p.ir_mix, p.sub_bass, p.music_eq), (0.91, 0.19, 0.335));
+        assert_eq!((p.width, p.bass_headroom, p.ceiling_db), (1.16, 1.0, -1.5));
+        assert_eq!(p.eq.len(), 12);
+        assert!(p.eq.iter().any(|b| b.hz == 79.0 && b.gain_db == 10.65));
+        let ranges: Vec<_> = p
+            .compressor_bands
+            .iter()
+            .map(|b| (b.start_hz, b.end_hz))
+            .collect();
+        assert_eq!(ranges, [(0., 58.), (58., 126.), (126., 200.)]);
+        let entries = paths.list();
+        let first = entries.first().context("empty catalog")?;
+        assert!(first.built_in);
+        assert_eq!(first.id, "apex-clarity-deep");
+        assert_eq!(first.eq, p.eq);
+        assert_eq!(first.name, p.name);
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_uses_load_precedence_and_filters_invalid_controls_and_ids() -> Result<()> {
+        let root = env::temp_dir().join(format!("nap-catalog-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let other = root.join("other");
+        fs::create_dir(&other)?;
+        fs::write(root.join("apex.json"), r#"{"name":"My Apex","width":1.4}"#)?;
+        fs::write(other.join("apex.json"), r#"{"name":"Shadowed"}"#)?;
+        fs::write(root.join("bypass.json"), r#"{"width":8}"#)?;
+        for id in [
+            "Custom_1.a-b",
+            "-flag",
+            ".hidden",
+            "unsafe name",
+            "twice.json",
+        ] {
+            fs::write(root.join(format!("{id}.json")), r#"{"name":"My sound"}"#)?;
+        }
+        let paths = PresetPaths {
+            native: vec![root.clone(), other],
+            effects: Vec::new(),
+        };
+        let list = paths.list();
+        let loaded = paths.load("apex")?;
+        let invalid = paths.load("bypass");
+        fs::remove_dir_all(&root)?;
+        assert!(invalid.is_err());
+        assert!(!list.iter().any(|p| p.id == "bypass"));
+        let custom: Vec<_> = list
+            .iter()
+            .filter(|p| !p.built_in)
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(custom, ["apex", "Custom_1.a-b"]);
+        let apex = list
+            .iter()
+            .find(|p| p.id == "apex")
+            .context("missing Apex")?;
+        assert_eq!(apex.name, loaded.name);
+        assert_eq!(apex.width, 1.4);
+        assert_eq!(list.len(), BUILTINS.len());
+        assert!(!serde_json::to_string(&list)?.contains(root.to_string_lossy().as_ref()));
         Ok(())
     }
 

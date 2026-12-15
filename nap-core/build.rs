@@ -4,7 +4,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=src/dsp.cu");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
     println!("cargo:rerun-if-env-changed=NVCC");
-    println!("cargo:rustc-link-lib=cufft");
     let dir = PathBuf::from(env::var("OUT_DIR")?);
     let nvcc = env::var_os("NVCC").unwrap_or_else(|| "nvcc".into());
     let status = Command::new(nvcc)
