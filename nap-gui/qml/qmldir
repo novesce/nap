@@ -1,0 +1,7 @@
+singleton Desk 1.0 Desk.qml
+Main 1.0 Main.qml
+ActionButton 1.0 ActionButton.qml
+Bevel 1.0 Bevel.qml
+Curve 1.0 Curve.qml
+Glyph 1.0 Glyph.qml
+Picker 1.0 Picker.qml

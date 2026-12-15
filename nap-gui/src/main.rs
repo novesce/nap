@@ -9,6 +9,9 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 qrc!(resources,
     "qml" as "nap" {
         "Main.qml",
+        "qmldir",
+        "Desk.qml",
+        "Bevel.qml",
         "ActionButton.qml",
         "Picker.qml",
         "Curve.qml",

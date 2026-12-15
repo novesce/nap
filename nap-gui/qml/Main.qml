@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
@@ -5,28 +6,28 @@ import QtQuick.Dialogs as Dialogs
 
 ApplicationWindow {
     id: win
-    property var bridge: controller
+    // The Rust launcher sets the controller context property before loading QML.
+    property var bridge: controller // qmllint disable unqualified
     visible: true
     width: 1040
     height: 742
     minimumWidth: 850
     minimumHeight: 630
     title: "NAP — Novesce Audio Processor"
-    color: "#10151d"
+    color: Desk.face
+    font.family: Desk.family
     font.pixelSize: 14
-    background: Rectangle { color: "#10151d" }
-    palette.window: "#19212c"
-    palette.windowText: "#eef3f9"
-    palette.buttonText: "#eef3f9"
-    palette.button: "#222c39"
-    palette.base: "#17202a"
-    palette.highlight: "#74e5c4"
-    palette.text: "#eef3f9"
-    palette.highlightedText: "#11191e"
+    background: Rectangle { color: Desk.face }
+    palette.window: Desk.face
+    palette.windowText: Desk.ink
+    palette.buttonText: Desk.ink
+    palette.button: Desk.face
+    palette.base: Desk.paper
+    palette.highlight: Desk.accent
+    palette.text: Desk.text
+    palette.highlightedText: Desk.selected
 
-    readonly property color muted: "#a2b0c3"
-    readonly property color mint: "#74e5c4"
-    readonly property color line: "#2b3542"
+    readonly property bool compact: height < 695
     property var view: ({outputs:[],presets:[],selected:"auto",active:"",preset:"",overrides:{},live:{},backend:"CUDA"})
     property string action: ""
     property string scope: ""
@@ -156,7 +157,7 @@ ApplicationWindow {
         repeat: true
         running: !!win.action
         onTriggered: {
-            const data = bridge.poll()
+            const data = win.bridge.poll()
             if (!data) return
             const previous = win.pending.shift()
             win.action = win.pending.length ? win.pending[0] : ""
@@ -167,242 +168,298 @@ ApplicationWindow {
     Timer { id: clearNotice; interval: 3500; onTriggered: if (!win.failure) win.notice = "" }
 
     component LabelText: Text {
-        color: "#edf2fa"
+        color: Desk.ink
         textFormat: Text.PlainText
+        font.family: Desk.family
         font.pixelSize: 14
+        renderType: Text.NativeRendering
         elide: Text.ElideRight
         verticalAlignment: Text.AlignVCenter
     }
     component Caption: LabelText {
-        color: win.muted
-        font.pixelSize: 11
-        font.letterSpacing: 1.3
-        font.weight: Font.DemiBold
+        font.pixelSize: 13
+        font.bold: true
     }
-    component Panel: Rectangle {
-        radius: 15
-        color: "#19212c"
-        border.color: win.line
+    component Groove: Item {
         Layout.fillWidth: true
+        implicitHeight: 2
+        Rectangle { width: parent.width; height: 1; color: Desk.shade }
+        Rectangle { y: 1; width: parent.width; height: 1; color: Desk.light }
+    }
+    component StepKey: ActionButton {
+        required property int step
+        glyph: step > 0 ? "next" : "previous"
+        Accessible.name: step > 0 ? "Next preset" : "Previous preset"
+        ToolTip.text: Accessible.name
+        ToolTip.visible: hovered
+        ToolTip.delay: 450
+        implicitHeight: 38
+        implicitWidth: 40
+        horizontalPadding: 0
+        enabled: !win.busy && win.initialized && win.catalog.length > 1
+        onClicked: {
+            const i = presetBox.currentIndex
+            const n = win.catalog.length
+            win.selectPreset(i < 0 ? 0 : (i + step + n) % n)
+        }
     }
 
     header: Rectangle {
-        height: 76
-        color: "#151c26"
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.line }
+        height: win.compact ? 57 : 66
+        color: Desk.face
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 4; color: Desk.accent }
+        Rectangle { anchors.bottom: parent.bottom; anchors.bottomMargin: 4; width: parent.width; height: 1; color: Desk.outline }
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 25
-            anchors.rightMargin: 24
-            spacing: 13
-            Glyph { kind: "logo"; Layout.preferredWidth: 36; Layout.preferredHeight: 36 }
-            LabelText { text: "NAP"; font.weight: Font.Bold; font.pixelSize: 26; font.letterSpacing: 1 }
-            Rectangle { width: 1; height: 22; color: "#384352" }
-            LabelText { text: "Novesce Audio Processor"; color: win.muted; font.pixelSize: 14; Layout.fillWidth: true }
-            Rectangle { width: 8; height: 8; radius: 4; color: !win.online ? "#8390a2" : win.bypassed ? "#ffd289" : win.mint }
+            anchors.leftMargin: 17
+            anchors.rightMargin: 17
+            anchors.bottomMargin: 4
+            spacing: 12
+            Bevel {
+                accent: true
+                Layout.preferredWidth: 38
+                Layout.preferredHeight: 38
+                Glyph { kind: "logo"; ink: Desk.selected; anchors.centerIn: parent; width: 26; height: 26 }
+            }
+            LabelText { text: "NAP"; font.bold: true; font.pixelSize: 28 }
+            LabelText {
+                text: "Novesce Audio Processor"
+                font.pixelSize: 15
+                Layout.fillWidth: true
+            }
             ColumnLayout {
-                spacing: 2
-                Layout.maximumWidth: 260
+                spacing: 1
+                Layout.maximumWidth: Math.min(350, win.width * 0.39)
                 LabelText {
-                    text: !win.online ? (view.running ? "Waiting for output" : "Service offline")
+                    text: !win.online ? (win.view.running ? "Waiting for output" : "Service offline")
                         : win.applying ? "Switching…" : !win.onRoute ? "Other default output" :
                           win.bypassed ? "Bypassed" : "Processing"
-                    font.weight: Font.DemiBold
-                    color: win.online && !win.bypassed ? win.mint : "#e3e9ef"
+                    font.bold: true
+                    Layout.alignment: Qt.AlignRight
                 }
                 LabelText {
-                    text: win.online ? win.presetName(view.live.preset) + "  ·  " + (view.live.rate/1000) + " kHz  ·  " + (view.live.backend === "zluda" ? "ZLUDA" : "CUDA") : "PipeWire"
-                    color: win.muted
-                    font.pixelSize: 12
+                    text: win.online ? win.presetName(win.view.live.preset) + "  ·  " + (win.view.live.rate/1000) + " kHz  ·  " + (win.view.live.backend === "zluda" ? "ZLUDA" : "CUDA") : "PipeWire"
+                    color: Desk.muted
+                    font.pixelSize: 13
                     Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
                 }
             }
-            Item { width: 4 }
             ActionButton {
                 text: win.bypassed ? "Restore" : "Bypass"
-                enabled: win.online && !win.busy && (!win.bypassed || (view.overrides[view.active] || view.preset) !== "bypass")
+                primary: win.bypassed
+                enabled: win.online && !win.busy && (!win.bypassed || (win.view.overrides[win.view.active] || win.view.preset) !== "bypass")
                 onClicked: win.request({action:"compare",bypass:!win.bypassed})
             }
         }
     }
 
+    // The inset strips separate the two panes just like the CDE workspace.
+    Rectangle { anchors.fill: parent; color: Desk.panel }
     RowLayout {
         anchors.fill: parent
-        spacing: 0
-        Rectangle {
-            Layout.preferredWidth: Math.max(235, Math.min(282,win.width*0.27))
+        anchors.leftMargin: 8
+        anchors.rightMargin: 8
+        spacing: 8
+        Bevel {
+            Layout.preferredWidth: Math.max(232, Math.min(285,win.width*0.27))
             Layout.fillHeight: true
-            color: "#151c26"
-            Rectangle { anchors.right: parent.right; height: parent.height; width: 1; color: win.line }
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 15
-                spacing: 11
-                Caption { text: "PRESET SCOPE"; Layout.leftMargin: 10; Layout.topMargin: 12; Layout.bottomMargin: 4 }
-                ListView {
-                    id: deviceList
-                    objectName: "deviceList"
+                anchors.margins: 12
+                spacing: win.compact ? 7 : 10
+                Caption { text: "Preset scope"; font.pixelSize: 16; Layout.topMargin: 3 }
+                Bevel {
+                    sunken: true
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    clip: true
-                    spacing: 6
-                    model: win.devices
-                    ScrollIndicator.vertical: ScrollIndicator {}
-                    footer: Column {
-                        width: deviceList.width
-                        spacing: 6
-                        Repeater {
-                            model: win.unavailable
-                            delegate: Rectangle {
-                                id: blocked
-                                required property var modelData
-                                width: deviceList.width
-                                height: explanation.implicitHeight + 22
-                                radius: 10
-                                color: "#302a24"
-                                border.color: "#604932"
-                                Column {
-                                    id: explanation
-                                    x: 12; y: 11
-                                    width: parent.width - 24
-                                    spacing: 5
-                                    LabelText {
-                                        objectName: "unavailableName"
-                                        width: parent.width
-                                        text: blocked.modelData.name
-                                        font.weight: Font.DemiBold
-                                    }
-                                    LabelText {
-                                        objectName: "unavailableReason"
-                                        width: parent.width
-                                        text: "Unavailable · " + win.blockedReason(blocked.modelData)
-                                        font.pixelSize: 12
-                                        color: "#ffd289"
-                                        wrapMode: Text.WordWrap
-                                    }
-                                    LabelText {
-                                        objectName: "unavailableHelp"
-                                        width: parent.width
-                                        font.pixelSize: 12
-                                        color: "#dbcec1"
-                                        wrapMode: Text.WordWrap
-                                        text: (blocked.modelData.reason === "call-mode"
-                                            ? "Use a different mic or close apps using the headset mic. " : "")
-                                            + "Select Stereo (A2DP) in Sound settings."
+                    color: Desk.paper
+                    ListView {
+                        id: deviceList
+                        objectName: "deviceList"
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        clip: true
+                        spacing: 1
+                        model: win.devices
+                        ScrollIndicator.vertical: ScrollIndicator {}
+                        footer: Column {
+                            width: deviceList.width
+                            spacing: 6
+                            Repeater {
+                                model: win.unavailable
+                                delegate: Rectangle {
+                                    id: blocked
+                                    required property var modelData
+                                    width: deviceList.width
+                                    height: explanation.implicitHeight + 22
+                                    color: Desk.face
+                                    border.color: Desk.shade
+                                    Column {
+                                        id: explanation
+                                        x: 12; y: 11
+                                        width: parent.width - 24
+                                        spacing: 5
+                                        LabelText {
+                                            objectName: "unavailableName"
+                                            width: parent.width
+                                            text: blocked.modelData.name
+                                            font.bold: true
+                                        }
+                                        LabelText {
+                                            objectName: "unavailableReason"
+                                            width: parent.width
+                                            text: "Unavailable · " + win.blockedReason(blocked.modelData)
+                                            font.pixelSize: 12
+                                            color: Desk.ink
+                                            wrapMode: Text.WordWrap
+                                        }
+                                        LabelText {
+                                            objectName: "unavailableHelp"
+                                            width: parent.width
+                                            font.pixelSize: 12
+                                            color: Desk.muted
+                                            wrapMode: Text.WordWrap
+                                            text: (blocked.modelData.reason === "call-mode"
+                                                ? "Use a different mic or close apps using the headset mic. " : "")
+                                                + "Select Stereo (A2DP) in Sound settings."
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    delegate: AbstractButton {
-                        id: device
-                        required property var modelData
-                        readonly property bool current: modelData.id === win.scope
-                        width: ListView.view.width
-                        height: 68
-                        enabled: !win.busy
-                        hoverEnabled: true
-                        Accessible.name: modelData.name
-                        onClicked: win.choose(modelData.id)
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 650
-                        ToolTip.text: modelData.name
-                        background: Rectangle {
-                            radius: 10
-                            color: device.current ? "#203a3c" : device.hovered ? "#202936" : "transparent"
-                            border.color: device.visualFocus ? win.mint : device.current ? "#345c5b" : "transparent"
-                        }
-                        contentItem: RowLayout {
-                            spacing: 12
-                            Item { width: 1 }
-                            Glyph {
-                                kind: modelData.profile
-                                Layout.preferredWidth: 21
-                                Layout.preferredHeight: 21
-                                ink: device.current ? win.mint : win.muted
+                        delegate: AbstractButton {
+                            id: device
+                            required property var modelData
+                            readonly property bool current: modelData.id === win.scope
+                            readonly property string preset: win.view.overrides[modelData.id] || ""
+                            width: ListView.view.width
+                            height: win.compact ? 51 : 62
+                            enabled: !win.busy
+                            hoverEnabled: true
+                            Accessible.name: modelData.name
+                            onClicked: win.choose(modelData.id)
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 650
+                            ToolTip.text: modelData.name
+                            background: Rectangle {
+                                color: device.current ? Desk.accent : device.hovered ? Desk.hover : Desk.paper
+                                border.color: device.visualFocus ? Desk.focus : "transparent"
                             }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                LabelText {
-                                    Layout.fillWidth: true
-                                    text: win.pretty(modelData)
-                                    color: device.current ? win.mint : "#e8eef7"
-                                    font.weight: Font.DemiBold
+                            contentItem: RowLayout {
+                                spacing: win.width < 940 ? 5 : 9
+                                Item { implicitWidth: 1 }
+                                Glyph {
+                                    kind: device.modelData.profile
+                                    Layout.preferredWidth: 21
+                                    Layout.preferredHeight: 21
+                                    ink: device.current ? Desk.selected : Desk.muted
                                 }
-                                LabelText {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    text: modelData.id ? (view.overrides[modelData.id] ? win.presetName(view.overrides[modelData.id]) : "Follows default") : win.presetName(view.preset)
-                                    font.pixelSize: 12
-                                    color: win.muted
+                                    spacing: 4
+                                    LabelText {
+                                        Layout.fillWidth: true
+                                        text: win.pretty(device.modelData)
+                                        font.pixelSize: win.width < 940 ? 13 : 14
+                                        color: device.current ? Desk.selected : Desk.text
+                                        font.bold: true
+                                    }
+                                    LabelText {
+                                        Layout.fillWidth: true
+                                        text: !device.modelData.id ? win.presetName(win.view.preset) :
+                                              device.preset ? win.presetName(device.preset) : "Follows default"
+                                        font.pixelSize: 13
+                                        color: device.current ? Desk.selected : Desk.muted
+                                    }
                                 }
+                                Glyph {
+                                    visible: win.onRoute && device.modelData.id === win.view.active
+                                    kind: "playing"
+                                    ink: device.current ? Desk.selected : Desk.text
+                                    Layout.preferredWidth: 16
+                                    Layout.preferredHeight: 16
+                                }
+                                Item { implicitWidth: 1 }
                             }
-                            Glyph {
-                                visible: win.online && modelData.id === view.active
-                                kind: "playing"
-                                Layout.preferredWidth: 16
-                                Layout.preferredHeight: 16
-                            }
-                            Item { width: 1 }
                         }
                     }
                 }
-                Rectangle { Layout.fillWidth: true; height: 1; color: win.line }
+                Groove {}
                 ColumnLayout {
-                    Layout.leftMargin: 8
-                    Layout.rightMargin: 8
                     Layout.fillWidth: true
-                    spacing: 10
-                    Caption { text: "PLAYBACK OUTPUT"; Layout.topMargin: 9 }
+                    spacing: win.compact ? 6 : 8
+                    Caption { text: "Playback output" }
                     Picker {
                         id: routeBox
                         objectName: "routeBox"
                         Layout.fillWidth: true
                         model: win.playback
-                        currentIndex: win.playback.findIndex(o => o.value === view.selected)
+                        currentIndex: win.playback.findIndex(o => o.value === win.view.selected)
                         displayText: currentIndex >= 0 ? currentText :
                             win.blockedPin ? win.blockedReason(win.blockedPin) : "Pinned device offline"
                         enabled: !win.busy
                         onActivated: i => {
-                            currentIndex = Qt.binding(() => win.playback.findIndex(o => o.value === view.selected))
+                            currentIndex = Qt.binding(() => win.playback.findIndex(o => o.value === win.view.selected))
                             win.request({action:"route",device:win.playback[i].value})
                         }
                     }
                     LabelText {
                         Layout.fillWidth: true
                         text: win.hardware ? win.hardware.kind + "  ·  " + win.pretty(win.hardware) : "No active NAP output"
-                        color: win.muted
+                        color: Desk.muted
                         font.pixelSize: 12
                     }
-                    Caption { visible: !!view.has_zluda; text: "PROCESSING GPU"; Layout.topMargin: 6 }
+                    Caption { visible: !!win.view.has_zluda; text: "Processing GPU"; Layout.topMargin: 4 }
                     Picker {
                         id: gpuBox
                         objectName: "gpuBox"
                         Layout.fillWidth: true
-                        visible: !!view.has_zluda
+                        visible: !!win.view.has_zluda
                         model: [{label:"NVIDIA  ·  CUDA",value:"CUDA"},{label:"AMD  ·  ZLUDA",value:"ZLUDA"}]
-                        currentIndex: view.backend === "ZLUDA" ? 1 : 0
-                        displayText: win.action === "gpu" ? "Checking GPU…" : view.backend === "ZLUDA" ? "AMD  ·  ZLUDA" : "NVIDIA  ·  CUDA"
+                        currentIndex: win.view.backend === "ZLUDA" ? 1 : 0
+                        displayText: win.action === "gpu" ? "Checking GPU…" : win.view.backend === "ZLUDA" ? "AMD  ·  ZLUDA" : "NVIDIA  ·  CUDA"
                         enabled: !win.busy
                         onActivated: i => {
-                            currentIndex = Qt.binding(() => view.backend === "ZLUDA" ? 1 : 0)
-                            if (model[i].value !== view.backend) gpuDialog.open()
+                            currentIndex = Qt.binding(() => win.view.backend === "ZLUDA" ? 1 : 0)
+                            if (model[i].value !== win.view.backend) gpuDialog.open()
                         }
                     }
                     CheckBox {
                         id: service
                         text: "Start NAP at login"
-                        checked: !!view.login
+                        checked: !!win.view.login
                         enabled: !win.busy && win.initialized
                         nextCheckState: function() {return checkState}
-                        onClicked: win.request({action:"service",enabled:!view.login})
-                        palette.text: "#e1e8f1"
+                        onClicked: win.request({action:"service",enabled:!win.view.login})
+                        spacing: 8
+                        padding: 2
+                        Layout.topMargin: 4
+                        indicator: Bevel {
+                            implicitWidth: 19
+                            implicitHeight: 19
+                            x: service.leftPadding
+                            y: Math.round((service.height-height)/2)
+                            color: Desk.paper
+                            sunken: true
+                            focused: service.visualFocus
+                            Glyph {
+                                kind: "check"
+                                visible: service.checked
+                                anchors.centerIn: parent
+                                width: 16; height: 16
+                            }
+                        }
+                        contentItem: LabelText {
+                            text: service.text
+                            leftPadding: service.indicator.width + service.spacing
+                        }
                         ToolTip.visible: hovered
                         ToolTip.delay: 500
                         ToolTip.text: "Starts or stops routing now, and changes startup at login."
                     }
                     ActionButton {
-                        visible: !!view.login && !view.running
+                        visible: !!win.view.login && !win.view.running
                         text: "Start service"
                         enabled: !win.busy
                         onClicked: win.request({action:"service",enabled:true})
@@ -410,55 +467,61 @@ ApplicationWindow {
                 }
             }
         }
-        ColumnLayout {
+        Bevel {
             Layout.fillHeight: true
             Layout.fillWidth: true
-            Layout.margins: win.width < 950 ? 18 : 26
-            spacing: 15
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: win.compact ? 13 : 20
+                spacing: win.compact ? 10 : 15
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 3
+                        LabelText {
+                            text: win.scope ? win.pretty(win.output) : "All devices"
+                            font.pixelSize: win.compact ? 24 : 28
+                            font.bold: true
+                            Layout.fillWidth: true
+                        }
+                        LabelText {
+                            text: !win.scope ? "Default for current and future outputs" :
+                                !win.currentScope ? "Changes are saved for this device" :
+                                !win.onRoute ? "Select this output to hear changes" :
+                                win.custom ? "Changes play immediately on this device" : "Using the default preset"
+                            color: Desk.muted
+                            font.pixelSize: 13
+                            Layout.fillWidth: true
+                        }
+                    }
+                    ActionButton {
+                        text: "Use default"
+                        visible: win.custom
+                        quiet: true
+                        enabled: !win.busy
+                        onClicked: win.request({action:"reset",device:win.scope})
+                    }
+                }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 3; color: Desk.accent }
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 3
-                    LabelText {
-                        text: win.scope ? win.pretty(win.output) : "All devices"
-                        font.pixelSize: 25
-                        font.weight: Font.DemiBold
-                        Layout.fillWidth: true
-                    }
-                    LabelText {
-                        text: !win.scope ? "Default for current and future outputs" :
-                            !win.currentScope ? "Changes are saved for this device" :
-                            !win.onRoute ? "Select this output to hear changes" :
-                            win.custom ? "Changes play immediately on this device" : "Using the default preset"
-                        color: win.muted
-                        font.pixelSize: 13
-                        Layout.fillWidth: true
-                    }
-                }
-                ActionButton {
-                    text: "Use default"
-                    visible: win.custom
-                    quiet: true
-                    enabled: !win.busy
-                    onClicked: win.request({action:"reset",device:win.scope})
-                }
-            }
-            Panel {
-                Layout.fillHeight: true
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 19
-                    spacing: 12
+                    Layout.fillHeight: true
+                    spacing: win.compact ? 8 : 12
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
+                        RowLayout {
+                            spacing: 3
+                            StepKey { objectName: "previousPreset"; step: -1 }
+                            StepKey { objectName: "nextPreset"; step: 1 }
+                        }
                         Picker {
                             id: presetBox
                             objectName: "presetBox"
                             Layout.fillWidth: true
-                            size: 19
+                            size: 20
                             model: win.catalog
                             currentIndex: win.catalog.findIndex(p => p.value === win.desired)
                             displayText: win.selected ? win.presetName(win.desired) : "Choose preset"
@@ -474,42 +537,59 @@ ApplicationWindow {
                             text: win.applying ? "Switching…" : !win.onRoute || !win.inScope ? "Saved" :
                                   win.bypassed ? "Bypassed" : win.liveSelection ? "Active" : "Not active"
                             font.pixelSize: 14
-                            font.weight: Font.DemiBold
-                            color: win.liveSelection && !win.bypassed ? win.mint : win.muted
+                            font.bold: true
+                            color: Desk.ink
                             Layout.leftMargin: 6
                             Layout.rightMargin: 6
                         }
                         ActionButton {
-                            visible: !!win.scope && (!win.currentScope || !win.onRoute) && !!view.running
+                            visible: !!win.scope && (!win.currentScope || !win.onRoute) && !!win.view.running
                             text: "Play here"
+                            primary: true
                             enabled: !win.busy
                             onClicked: win.request({action:"route",device:win.scope})
                         }
                         ActionButton {
                             visible: !win.scope && win.overrideCount > 0
                             text: "Apply to all"
+                            primary: true
                             enabled: !!win.selected && !win.busy
                             onClicked: replace.open()
                         }
                     }
-                    RowLayout {
-                        Layout.topMargin: 4
-                        Caption { text: "STATIC EQ"; color: win.mint }
-                        LabelText { text: "L/R average   ·   dB / Hz"; font.pixelSize: 12; color: win.muted }
-                        Item { Layout.fillWidth: true }
-                        LabelText {
-                            text: !win.selected ? "" : (win.selected.built_in ? "Built-in" : "Local") + (win.selected.tactile_spatial ? "   ·   Tactile Spatial" : "")
-                            font.pixelSize: 12
-                            color: win.muted
-                        }
-                    }
-                    Curve {
+                    Bevel {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        Layout.minimumHeight: 85
-                        samples: win.selected ? win.selected.curve_db : []
+                        Layout.minimumHeight: 125
+                        color: Desk.panel
+                        framed: true
+                        sunken: true
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            spacing: 0
+                            RowLayout {
+                                Layout.leftMargin: 9
+                                Layout.rightMargin: 9
+                                Layout.topMargin: 3
+                                Layout.fillWidth: true
+                                spacing: 14
+                                Caption { text: "Static EQ"; color: "white" }
+                                LabelText { text: "L/R average  ·  dB / Hz"; font.pixelSize: 13; color: "white" }
+                                Item { Layout.fillWidth: true }
+                                LabelText {
+                                    text: !win.selected ? "" : (win.selected.built_in ? "Built-in" : "Local") + (win.selected.tactile_spatial ? "   ·   Tactile Spatial" : "")
+                                    font.pixelSize: 13
+                                    color: "white"
+                                }
+                            }
+                            Curve {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                samples: win.selected ? win.selected.curve_db : []
+                            }
+                        }
                     }
-                    Rectangle { height: 1; color: win.line; Layout.fillWidth: true }
                     Row {
                         id: metricRow
                         visible: !!win.selected && !win.selected.bypass
@@ -521,45 +601,48 @@ ApplicationWindow {
                                     win.selected && win.selected.clarity > 0 ? "Clarity" : "Music EQ",
                                     "Peak ceiling"]
                             delegate: ColumnLayout {
+                                id: metric
                                 required property int index
                                 required property string modelData
                                 width: (metricRow.width - 12) / 4
-                                spacing: 2
-                                LabelText { text: modelData; color: win.muted; font.pixelSize: 12 }
-                                LabelText {
-                                    font.weight: Font.DemiBold
-                                    font.pixelSize: 16
-                                    text: !win.selected ? "—" : [
-                                        Math.round(win.selected.sub_bass*100)+"%",
-                                        win.selected.width.toFixed(2)+"×",
-                                        Math.round((win.selected.dialogue || win.selected.clarity || win.selected.music_eq)*100)+"%",
-                                        win.selected.ceiling_db.toFixed(1)+" dBTP"
-                                    ][index]
+                                spacing: 4
+                                LabelText { text: metric.modelData; font.pixelSize: 13; font.bold: true }
+                                Bevel {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 27
+                                    color: Desk.value
+                                    sunken: true
+                                    LabelText {
+                                        anchors.centerIn: parent
+                                        color: "white"
+                                        font.family: Desk.mono
+                                        font.pixelSize: 15
+                                        text: !win.selected ? "—" : [
+                                            Math.round(win.selected.sub_bass*100)+"%",
+                                            win.selected.width.toFixed(2)+"×",
+                                            Math.round((win.selected.dialogue || win.selected.clarity || win.selected.music_eq)*100)+"%",
+                                            win.selected.ceiling_db.toFixed(1)+" dBTP"
+                                        ][metric.index]
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            Panel {
-                Layout.preferredHeight: tuning.implicitHeight + 34
+                Groove {}
                 ColumnLayout {
-                    id: tuning
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.margins: 17
-                    spacing: 9
+                    Layout.fillWidth: true
+                    spacing: win.compact ? 6 : 9
                     RowLayout {
                         Layout.fillWidth: true
                         Glyph { kind: "gpu"; Layout.preferredWidth: 21; Layout.preferredHeight: 21 }
-                        LabelText { text: view.backend + " tuning"; font.pixelSize: 16; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                        LabelText { text: win.view.backend + " tuning"; font.pixelSize: 16; font.bold: true; Layout.fillWidth: true }
                         ActionButton {
                             visible: !!win.scope && win.canAnalyze && !win.preview
                             enabled: !win.busy
                             quiet: true
                             text: win.response ? "Remove CSV" : "Add response CSV"
-                            horizontalPadding: 5
+                            horizontalPadding: 10
                             implicitHeight: 27
                             onClicked: {
                                 if (win.response) win.response = ""
@@ -571,7 +654,7 @@ ApplicationWindow {
                     }
                     LabelText {
                         Layout.fillWidth: true
-                        color: win.muted
+                        color: Desk.muted
                         font.pixelSize: 13
                         text: !win.scope ? "Select a device on the left to tune its response." :
                             !win.canAnalyze ? "Select an original processing preset to start a new analysis." :
@@ -594,6 +677,7 @@ ApplicationWindow {
                             onActivated: i => win.profile = win.profiles[i].value
                         }
                         ActionButton {
+                            primary: true
                             text: win.action === "tune" ? "Analyzing…" : "Analyze preset"
                             enabled: !win.busy && !!win.profile
                             onClicked: win.request({action:"tune",device:win.scope,preset:win.desired,profile:win.profile,response:win.response})
@@ -620,11 +704,11 @@ ApplicationWindow {
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(win.width-48,message.implicitWidth+66)
         height: message.height+24
-        color: win.failure ? "#512c34" : "#22433f"
-        border.color: win.failure ? "#9e5864" : "#468477"
-        radius: 10
+        color: win.failure ? Desk.accent : Desk.value
+        border.color: Desk.outline
         LabelText {
             id: message
+            color: win.failure ? Desk.selected : "white"
             anchors.verticalCenter: parent.verticalCenter
             anchors.left: parent.left
             anchors.leftMargin: 15
@@ -635,7 +719,28 @@ ApplicationWindow {
         }
         ActionButton { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: "×"; quiet: true; onClicked: win.notice = "" }
     }
-    Dialog {
+    component Confirm: Dialog {
+        id: confirmDialog
+        background: Bevel { framed: true }
+        header: Bevel {
+            accent: true
+            implicitHeight: 32
+            LabelText {
+                anchors.centerIn: parent
+                width: parent.width - 18
+                horizontalAlignment: Text.AlignHCenter
+                text: confirmDialog.title
+                color: Desk.selected
+                font.bold: true
+            }
+        }
+        footer: DialogButtonBox {
+            spacing: 8
+            background: Item {}
+            delegate: ActionButton { primary: DialogButtonBox.buttonRole === DialogButtonBox.ApplyRole }
+        }
+    }
+    Confirm {
         id: replace
         objectName: "replace"
         modal: true
@@ -650,20 +755,21 @@ ApplicationWindow {
         onApplied: { close(); win.assign(true) }
         onRejected: win.staged = ""
         contentItem: LabelText {
-            text: "Apply to all replaces " + win.overrideCount + " saved device preset(s), including disconnected outputs. Default only keeps those settings."
+            text: "Apply to all replaces " + win.overrideCount + " saved device " +
+                (win.overrideCount === 1 ? "preset" : "presets") + ", including settings for disconnected outputs. Default only keeps them."
             wrapMode: Text.WordWrap
         }
         width: 430
     }
-    Dialog {
+    Confirm {
         id: gpuDialog
         objectName: "gpuDialog"
         modal: true
         anchors.centerIn: parent
-        title: view.backend === "ZLUDA" ? "Switch to native CUDA?" : "Switch to AMD with ZLUDA?"
+        title: win.view.backend === "ZLUDA" ? "Switch to native CUDA?" : "Switch to AMD with ZLUDA?"
         width: 425
         standardButtons: Dialog.Cancel | Dialog.Apply
-        onApplied: {close(); win.request({action:"gpu",zluda:view.backend !== "ZLUDA"})}
+        onApplied: {close(); win.request({action:"gpu",zluda:win.view.backend !== "ZLUDA"})}
         contentItem: LabelText {
             text: "NAP will test both processing graphs first. Switching restarts the running audio service and briefly interrupts playback."
             wrapMode: Text.WordWrap

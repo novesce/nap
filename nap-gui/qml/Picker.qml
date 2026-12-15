@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 
@@ -6,59 +7,68 @@ ComboBox {
     property int size: 14
     textRole: "label"
     valueRole: "value"
-    implicitHeight: size > 16 ? 54 : 41
+    implicitHeight: size > 16 ? 44 : 36
     implicitWidth: 180
-    leftPadding: 14
-    rightPadding: 35
-    opacity: enabled ? 1 : 0.6
+    leftPadding: 11
+    rightPadding: height + 4
+    opacity: enabled ? 1 : 0.65
     contentItem: Text {
         text: root.displayText
         textFormat: Text.PlainText
+        font.family: Desk.family
         font.pixelSize: root.size
-        font.weight: root.size > 16 ? Font.DemiBold : Font.Medium
-        color: "#f1f5fa"
+        font.bold: root.size > 16
+        color: Desk.text
+        renderType: Text.NativeRendering
         elide: Text.ElideRight
         verticalAlignment: Text.AlignVCenter
     }
-    background: Rectangle {
-        color: root.hovered ? "#27313c" : "#202833"
-        border.color: root.visualFocus || root.down ? "#72e4c4" : "#354050"
-        radius: 9
+    background: Bevel {
+        color: Desk.paper
+        sunken: true
+        focused: root.visualFocus
     }
-    indicator: Glyph {
+    indicator: Bevel {
         anchors.right: parent.right
-        anchors.rightMargin: 12
-        anchors.verticalCenter: parent.verticalCenter
-        kind: "down"
-        ink: "#aab8ca"
-        width: 18
-        height: 18
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.margins: 2
+        width: root.height - 5
+        sunken: root.down
+        color: root.hovered ? Desk.hover : Desk.face
+        Glyph {
+            anchors.centerIn: parent
+            kind: "down"
+            ink: Desk.ink
+            width: 18; height: 18
+        }
     }
     delegate: ItemDelegate {
+        id: entry
         required property int index
         required property var modelData
         width: ListView.view.width
-        height: 40
+        height: 32
         highlighted: root.highlightedIndex === index
         contentItem: Text {
-            text: modelData.label
+            text: entry.modelData.label
             textFormat: Text.PlainText
+            font.family: Desk.family
             font.pixelSize: 14
-            color: index === root.currentIndex ? "#80e7cb" : "#e6edf4"
+            font.bold: entry.index === root.currentIndex
+            renderType: Text.NativeRendering
+            color: entry.highlighted ? Desk.selected : Desk.text
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
-        background: Rectangle {
-            color: parent.highlighted ? "#32404b" : "transparent"
-            radius: 6
-        }
+        background: Rectangle { color: entry.highlighted ? Desk.accent : Desk.paper }
     }
     popup: Popup {
-        y: root.height + 5
+        y: root.height
         width: root.width
-        padding: 5
+        padding: 3
         margins: 8
-        implicitHeight: Math.min(356, contentItem.implicitHeight + 2*padding)
+        implicitHeight: Math.min(360, contentItem.implicitHeight + 2*padding)
         contentItem: ListView {
             clip: true
             implicitHeight: contentHeight
@@ -66,10 +76,6 @@ ComboBox {
             currentIndex: root.highlightedIndex
             ScrollIndicator.vertical: ScrollIndicator {}
         }
-        background: Rectangle {
-            color: "#202833"
-            border.color: "#44505c"
-            radius: 10
-        }
+        background: Bevel { framed: true }
     }
 }

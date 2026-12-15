@@ -82,6 +82,9 @@ Item {
         }
         function pick(name, index) {
             const box = findChild(app, name)
+            // Switching scopes changes the tuning row's visibility and position.
+            verify(waitForPolish(app))
+            verify(box.visible && box.enabled, name)
             if (box.popup) mouseClick(box)
             const list = box.popup ? box.popup.contentItem : box
             tryVerify(() => !!list.itemAtIndex(index))
@@ -147,6 +150,24 @@ Item {
             compare(app.desired, "deep")
             compare(findChild(app, "presetBox").currentIndex, 1)
             compare(app.view.live.preset, "deep")
+        }
+        function test_step_keys() {
+            const next = findChild(app, "nextPreset")
+            const previous = findChild(app, "previousPreset")
+            mouseClick(next)
+            sent({action:"assign", device:"jack", preset:"music", all:false})
+            mouseClick(next)
+            sent({action:"assign", device:"jack", preset:"apex", all:false})
+            mouseClick(previous)
+            sent({action:"assign", device:"jack", preset:"music", all:false})
+            compare(app.view.live.preset, "music")
+            pick("deviceList", 0)
+            mock.last = null
+            mouseClick(next)
+            dialog("replace", Dialog.Cancel)
+            compare(mock.last, null)
+            compare(app.desired, "apex")
+            compare(app.view.live.preset, "music")
         }
         function test_select_while_bypassed() {
             click("Bypass")

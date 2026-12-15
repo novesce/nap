@@ -3,9 +3,11 @@ import QtQuick
 Canvas {
     id: icon
     property string kind
-    property color ink: "#73e6c6"
+    property color ink: Desk.ink
     onKindChanged: requestPaint()
     onInkChanged: requestPaint()
+    onWidthChanged: requestPaint()
+    onHeightChanged: requestPaint()
     onPaint: {
         const c = getContext("2d")
         c.reset()
@@ -26,7 +28,17 @@ Canvas {
             c.roundedRect(x,y,w,h,r,r)
             c.stroke()
         }
-        if (kind === "down") line([6,9,12,15,18,9])
+        if (kind === "check") { c.lineWidth = 3; line([3,12,9,18,21,5]) }
+        else if (kind === "previous" || kind === "next") {
+            if (kind === "previous") { c.translate(24,0); c.scale(-1,1) }
+            c.fillRect(18,4,3,16)
+            c.beginPath()
+            c.moveTo(4,4)
+            c.lineTo(17,12)
+            c.lineTo(4,20)
+            c.closePath()
+            c.fill()
+        } else if (kind === "down") line([5,9,12,16,19,9])
         else if (kind === "all") {
             for(let i=0;i<4;i++) box(3+(i%2)*10,3+Math.floor(i/2)*10,7,7,2)
         } else if (kind === "headphones" || kind === "earbuds") {

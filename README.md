@@ -15,6 +15,10 @@ Closing the app leaves the audio service running.
 
 ![NAP showing Apex Clarity Deep on example stereo outputs](desktop/nap.png)
 
+NAP uses your Qt desktop palette. The screenshot shows KDE's Solaris CDE
+Default scheme with Solaris CDE Pixel and Pixel Mono installed. The fonts
+are optional. NAP falls back to system fonts and leaves desktop settings alone.
+
 ## Install on Arch or CachyOS
 
 Use your normal account for the installer. You need a current Rust
@@ -62,8 +66,9 @@ existing service once to load the new binaries. A restart briefly interrupts aud
 
 ## Devices and presets
 
-Choose your current output under **Preset scope** and pick a preset.
-The change takes effect immediately. **Switching…** appears during the
+Choose your current output under **Preset scope**. Pick a preset from the
+menu or use the previous and next buttons to compare presets while music
+plays. The change takes effect immediately. **Switching…** appears during the
 crossfade. **Active** means the engine has finished switching and NAP
 is the desktop's default output.
 
