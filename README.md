@@ -7,7 +7,7 @@ interface and CUDA DSP kernels. NAP runs independently of Swift Audio
 and EasyEffects.
 
 **Apex Clarity Deep** is the default for new desktop installations.
-Choose from 13 built-in presets, set a default for every device or
+Choose from 14 built-in presets, set a default for every device or
 save a different sound for your speakers, headphones and earbuds.
 Closing the app leaves the audio service running.
 
@@ -21,8 +21,8 @@ are optional. NAP falls back to system fonts and leaves desktop settings alone.
 
 ## Install on Arch or CachyOS
 
-Use your normal account for the installer. You need a current Rust
-toolchain, the CUDA toolkit to compile PTX and a working GPU runtime.
+Use your normal account for the installer. You need Rust 1.99 or newer,
+the CUDA toolkit to compile PTX and a working GPU runtime.
 If you already use rustup, omit `rust` from the package list. These
 steps assume a PipeWire desktop with WirePlumber and systemd user services.
 
@@ -52,8 +52,9 @@ the tested Arch packages provide through `qt6-declarative`.
 You can also run `./install.sh --gui --outputs` in one step on a configured
 machine. Look for **NAP** in your application menu. **--outputs** enables
 automatic routing at login and resets a previously pinned output to
-Automatic. It preserves preset assignments. On upgrades, restart the
-existing service once to load the new binaries. A restart briefly interrupts audio.
+Automatic. It preserves preset assignments. Cargo fetches the pinned oadec
+renderer on the first build. Apex Horizon includes its ear measurements
+and needs no separate oadec installation.
 
 * `./install.sh` installs the CLI tools under `~/.local/bin`. Building without
   the GUI needs no Qt packages. Set `NVCC` or `QMAKE` if the compiler or Qt 6
@@ -63,6 +64,18 @@ existing service once to load the new binaries. A restart briefly interrupts aud
   starts or stops the service immediately.
 * `./install.sh --headphones` retains a previous selection or pins the current
   physical stereo Bluetooth output on a fresh installation.
+
+### Upgrade an active installation
+
+From the updated checkout, run these commands to preserve your current
+output selection and preset assignments. Restarting the service briefly
+interrupts audio. Reopen the desktop app afterwards. If you still use the
+older `pw-gpudap.service` unit, use that name in the restart command.
+
+```bash
+./install.sh --gui
+systemctl --user restart pw-nap.service
+```
 
 ## Devices and presets
 
@@ -197,6 +210,7 @@ confirm Bluetooth delivery.
 | ID | Tuning |
 |---|---|
 | [`apex-clarity-deep`](presets/apex-clarity-deep.json) | Music. Adaptive midrange, stereo detail, deep kick and Tactile Spatial. Desktop default. |
+| [`apex-horizon`](presets/apex-horizon.json) | Headphone music. Deep with an oadec virtual speaker scene and less spill on hard pans. |
 | [`apex-movie`](presets/apex-movie.json) | Films. Centered dialogue, wider effects and tactile sub-bass. |
 | [`apex-voice`](presets/apex-voice.json) | Speech. Strongest center focus, level control and extra bass weight. |
 | [`movie`](presets/movie.json) | Samsung Movie-inspired balance with moderate dialogue focus and wide effects. |
@@ -209,6 +223,32 @@ confirm Bluetooth delivery.
 | `dap-dynamic` | Stronger leveling and attack, with a wider stereo image. |
 | `rich-spatial` | Wider stereo presentation and room reflections. |
 | `bypass` | Direct comparison at the same processing delay. |
+
+## Apex Horizon
+
+For stereo music, choose your headphones under **Preset scope**, then
+select **Apex Horizon**. It sits directly after **Apex Clarity Deep**.
+Use the previous and next buttons on the same passage to compare them.
+Try a centered singer with instruments panned far left and right.
+Both presets have the same static EQ, bass processing and limiter settings.
+
+Horizon sends the difference between the stereo channels through
+[oadec-render](https://github.com/blast1see/oadec/tree/9592dc198e078647ff8e9ea0c5ed90c45185571d/crates/oadec-render).
+It places a forward pair and a quieter rear reflection on a virtual
+7.1.4 layout and folds them down to two ears using measured KEMAR responses.
+NAP prepares this filter when loading the preset. Playback uses the existing
+GPU convolution with no extra buffering. A CUDA control reduces excess
+widening when one channel dominates and compensates for the level change.
+Centered mono signals pass through the added scene unchanged.
+
+This is a stereo headphone effect for sources such as Spotify. It cannot
+recover Atmos objects from a stereo mix. The perceived direction depends
+on your ears and headphones. See the [test results](VERIFICATION.md#apex-horizon).
+
+In custom JSON, `oadec_scene` sets the strength of both the scene and
+hard-pan correction from `0` (default, off) to `1` (full). It works with
+`tactile_spatial` and excludes an external `ir`. The laptop and speaker
+profiles in **Analyze preset** disable both binaural filters.
 
 ## NAP Apex
 
@@ -328,6 +368,12 @@ peak and spectrum cover 1.5–13.5 seconds. The separate stress section
 measures the largest drop of a center tone and a side tone during four
 bass bursts. A weak or missing pilot gives `n/a` or JSON `null` for that
 channel. A missing pair invalidates the probe.
+
+The left and right separation readings compare the intended channel with
+the opposite channel on the 280 Hz to 9.6 kHz portion of each hard-panned
+sweep. A larger positive value means less relative spill. Negative values
+indicate that the opposite side was louder. A silent channel makes the
+ratio undefined and gives `n/a` or JSON `null`.
 
 A positive side/mid change means stronger channel differences. Check the
 mono fold-down alongside it. A larger negative fold value means more

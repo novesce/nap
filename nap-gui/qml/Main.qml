@@ -578,7 +578,9 @@ ApplicationWindow {
                                 LabelText { text: "L/R average  ·  dB / Hz"; font.pixelSize: 13; color: "white" }
                                 Item { Layout.fillWidth: true }
                                 LabelText {
-                                    text: !win.selected ? "" : (win.selected.built_in ? "Built-in" : "Local") + (win.selected.tactile_spatial ? "   ·   Tactile Spatial" : "")
+                                    text: !win.selected ? "" : (win.selected.built_in ? "Built-in" : "Local")
+                                          + (win.selected.oadec_scene > 0 ? "   ·   oadec" : "")
+                                          + (win.selected.tactile_spatial ? "   ·   Tactile Spatial" : "")
                                     font.pixelSize: 13
                                     color: "white"
                                 }

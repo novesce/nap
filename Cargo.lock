@@ -504,6 +504,7 @@ dependencies = [
  "cudarc",
  "hound",
  "libloading 0.9.1",
+ "oadec-render",
  "rtrb",
  "rustfft",
  "serde",
@@ -603,6 +604,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "oadec-bits"
+version = "0.14.0"
+source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
+
+[[package]]
+name = "oadec-emdf"
+version = "0.14.0"
+source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
+dependencies = [
+ "oadec-bits",
+ "thiserror",
+]
+
+[[package]]
+name = "oadec-render"
+version = "0.14.0"
+source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
+dependencies = [
+ "oadec-emdf",
+ "oadec-spatial",
+ "thiserror",
+]
+
+[[package]]
+name = "oadec-spatial"
+version = "0.14.0"
+source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
+dependencies = [
+ "oadec-emdf",
+ "thiserror",
 ]
 
 [[package]]
@@ -1048,6 +1082,26 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "thiserror"
+version = "2.0.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+dependencies = [
+ "thiserror-impl",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

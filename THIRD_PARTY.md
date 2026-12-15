@@ -14,6 +14,35 @@ Its SHA-256 is `80f22dd0c41b5b46234c0aa13be740183300fdd6485be478a90e2d3c8a4adf29
 See the [KEMAR data notice](nap-core/assets/MIT-KEMAR-data.txt). The build
 embeds the file directly from this repository.
 
+## Apex Horizon
+
+NAP uses the panner and binaural renderer from
+[oadec-render 0.14.0 by blast1see](https://github.com/blast1see/oadec/tree/9592dc198e078647ff8e9ea0c5ed90c45185571d/crates/oadec-render)
+under [GPL-3.0-only](https://github.com/blast1see/oadec/blob/9592dc198e078647ff8e9ea0c5ed90c45185571d/LICENSE).
+NAP supplies the stereo scene and its own CUDA processing. No encoded
+media tracks or decoder executable are included.
+
+[horizon-hrir.f32le](nap-core/assets/horizon-hrir.f32le) is derived from
+the normal-pinna KEMAR measurements by **Bill Gardner and Keith Martin,
+MIT Media Laboratory, 1994**. See the [data notice](nap-core/assets/MIT-KEMAR-data.txt).
+It contains the first 256 stereo samples per direction at 48 kHz, with
+a 32-sample taper, interleaved left then right in oadec's 7.1.4 speaker
+order excluding LFE. Samples are little-endian 32-bit floats.
+
+To reproduce the bank using libmysofa 1.3.5 and its
+`/usr/share/libmysofa/MIT_KEMAR_normal_pinna.sofa`, run from the workspace root.
+
+```bash
+mkdir -p bench
+NAP_EXPORT_HRIR="$PWD/bench/horizon-hrir.f32le" cargo test --locked -p nap-core --lib kemar_directions -- --ignored
+cmp bench/horizon-hrir.f32le nap-core/assets/horizon-hrir.f32le
+```
+
+The source SOFA file has SHA-256
+`2768ac841213a7ae11d1ea7fd0f25a69b39216102dc5dd913ea6ba0f0dc57e28`.
+The embedded bank has SHA-256
+`34dc3c0bf28a0bb4aa3f6288afd0c7621b32417d9f41696ef27711a4d24991e8`.
+
 ## Music preset
 
 The hybrid preset uses reference points from the balanced intelligent EQ

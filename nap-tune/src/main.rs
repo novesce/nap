@@ -80,6 +80,7 @@ impl Profile {
                 // kernel and the extra timing cue on physical loudspeakers.
                 p.headphone_angle_deg = None;
                 p.tactile_spatial = false;
+                p.oadec_scene = 0.;
                 p.width = p.width.min(1.);
                 p.room = 0.;
                 p.spatial_detail = p.spatial_detail.min(0.35);
@@ -267,7 +268,8 @@ mod tests {
 
     #[test]
     fn all_profiles_keep_controls_valid_and_limit_laptop_bass() -> Result<()> {
-        let source = deep()?;
+        let source: NapParams =
+            serde_json::from_str(include_str!("../../presets/apex-horizon.json"))?;
         for &profile in Profile::value_variants() {
             let mut p = source.clone();
             profile.prepare(&mut p);
@@ -280,7 +282,10 @@ mod tests {
             }
             if matches!(profile, Profile::Laptop | Profile::Speakers) {
                 assert!(!p.tactile_spatial && p.headphone_angle_deg.is_none());
+                assert_eq!(p.oadec_scene, 0.);
                 assert!(p.width <= 1.);
+            } else {
+                assert_eq!(p.oadec_scene, 1.);
             }
             if profile == Profile::Laptop {
                 assert_eq!(p.sub_bass, 0.);

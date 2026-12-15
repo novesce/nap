@@ -107,6 +107,8 @@ pub struct NapParams {
     pub headphone_angle_deg: Option<f32>,
     /// Mix the embedded Tactile Spatial stereo difference kernel into the direct signal.
     pub tactile_spatial: bool,
+    /// Side-only oadec virtual speaker scene and hard-pan protection, 0 to 1.
+    pub oadec_scene: f32,
     /// Virtual source distance in meters.
     pub distance_m: f32,
     /// Optional WAV, IRS or SOFA measurement, relative to the preset or absolute.
@@ -153,6 +155,7 @@ fn neutral() -> NapParams {
         room: 0.0,
         headphone_angle_deg: None,
         tactile_spatial: false,
+        oadec_scene: 0.,
         distance_m: 1.0,
         ir: None,
         ir_mix: 1.0,
@@ -163,10 +166,14 @@ fn neutral() -> NapParams {
 }
 
 const BALANCED: &str = include_str!("../../presets/tactile-spatial-balanced.json");
-const BUILTINS: [(&str, &str); 13] = [
+const BUILTINS: [(&str, &str); 14] = [
     (
         "apex-clarity-deep",
         include_str!("../../presets/apex-clarity-deep.json"),
+    ),
+    (
+        "apex-horizon",
+        include_str!("../../presets/apex-horizon.json"),
     ),
     ("apex-movie", include_str!("../../presets/apex-movie.json")),
     ("apex-voice", include_str!("../../presets/apex-voice.json")),
@@ -212,6 +219,7 @@ pub struct PresetInfo {
     pub bass_headroom: f32,
     pub ceiling_db: f32,
     pub tactile_spatial: bool,
+    pub oadec_scene: f32,
     pub eq: Vec<EqBand>,
 }
 
@@ -262,6 +270,7 @@ impl NapParams {
             ("clarity", self.clarity),
             ("exciter", self.exciter),
             ("room", self.room),
+            ("oadec_scene", self.oadec_scene),
             ("ir_mix", self.ir_mix),
             ("ir_dry", self.ir_dry),
         ] {
@@ -292,8 +301,8 @@ impl NapParams {
         checked("limiter_release_ms", self.limiter_release_ms, 0.1, 10000.0)?;
         checked("distance_m", self.distance_m, 0.1, 100.0)?;
         ensure!(
-            !self.tactile_spatial || self.ir.is_none(),
-            "choose either the embedded Tactile Spatial response or an external IR"
+            self.ir.is_none() || (!self.tactile_spatial && self.oadec_scene == 0.),
+            "choose either built-in spatial processing or an external IR"
         );
         if let Some(angle) = self.headphone_angle_deg {
             checked("headphone_angle_deg", angle, 0., 90.)?;
@@ -430,6 +439,7 @@ impl PresetPaths {
                     bass_headroom: p.bass_headroom,
                     ceiling_db: p.ceiling_db,
                     tactile_spatial: p.tactile_spatial,
+                    oadec_scene: p.oadec_scene,
                     eq: p.eq,
                 })
             })
@@ -883,6 +893,29 @@ mod tests {
         assert_eq!((p.clarity, current.clarity), (0., 1.));
         assert_eq!(current.sub_bass, p.sub_bass);
         assert_eq!(current.compressor_bands, p.compressor_bands);
+        Ok(())
+    }
+
+    #[test]
+    fn horizon_is_an_opt_in_scene_on_top_of_deep() -> Result<()> {
+        let paths = PresetPaths::default();
+        let deep = paths.load("apex-clarity-deep")?;
+        let mut horizon = paths.load("apex-horizon")?;
+        assert_eq!(deep.oadec_scene, 0.);
+        assert_eq!(horizon.oadec_scene, 1.);
+        let entries = paths.list();
+        assert_eq!(entries[1].id, "apex-horizon");
+        assert_eq!(entries[1].oadec_scene, horizon.oadec_scene);
+        assert_eq!(entries[1].name, horizon.name);
+        for invalid in [-0.01, 1.01, f32::NAN] {
+            horizon.oadec_scene = invalid;
+            assert!(horizon.validate().is_err());
+        }
+        let external: NapParams = serde_json::from_str(r#"{"oadec_scene":0.5,"ir":"head.sofa"}"#)?;
+        assert!(external.validate().is_err());
+        horizon.oadec_scene = 0.;
+        horizon.name.clone_from(&deep.name);
+        assert_eq!(deep, horizon);
         Ok(())
     }
 

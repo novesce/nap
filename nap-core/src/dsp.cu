@@ -8,7 +8,7 @@ enum control {
 	RATE, BYPASS, INPUT, OUTPUT, WIDTH, MONO, TRANSIENT, SHARP,
 	SUB, LEVEL, EXCITE, PRESENCE, CAP, RECOVER, TRACK,
 	MUSIC_EQ, MUSIC_TRACK, MUSIC_SLEW, BASS_RESERVE, BASS_RELEASE, DETAIL,
-	EQ_PERSISTENCE, ACTIVITY_TRACK, DIALOGUE, CLARITY, DYNAMICS,
+	EQ_PERSISTENCE, ACTIVITY_TRACK, DIALOGUE, CLARITY, OADEC_SCENE, DYNAMICS,
 };
 
 enum { BAND_STATE = 7, BAND_CONTROLS = 7 };
@@ -160,7 +160,7 @@ extern "C" __global__ void music_balance(float *bands, const float *p)
 
 /* Slow power statistics stabilize the spatial mask around vocal onsets. */
 static __device__ float width(float2 l, float2 r, float *s, float hz,
-			      float spacing, const float *p)
+			      float spacing, const float *p, float &gain)
 {
 	float m = p[TRACK];
 	float ll = power(l), rr = power(r);
@@ -198,6 +198,29 @@ static __device__ float width(float2 l, float2 r, float *s, float hz,
 			      (1.f - 0.31f * smooth((hz - 950.f) / 1300.f));
 		float lift = 4.6f * p[CLARITY] * range * smooth(1.f + coherence);
 		factor *= exp2f(lift / 6.0206f);
+	}
+	if (p[OADEC_SCENE] > 0.f && factor > 1.f) {
+		/* Expanding a hard pan creates an inverted copy in the quiet
+		 * ear. Back off the extra width as one channel dominates.
+		 * Reuse the 45 ms power estimates so single transients don't
+		 * pull a wide mix inward. Keep the bass transition untouched. */
+		float sum = s[0] + s[1] + 1.e-18f;
+		float imbalance = fabsf(s[0] - s[1]) / sum;
+		float pan = smooth((imbalance - 0.80f) / 0.19f);
+		float range = smooth((hz - 200.f) / 250.f);
+		float trim = 0.78f * p[OADEC_SCENE] * pan * range;
+		if (trim > 0.f) {
+			/* Match estimated stereo power across the width change.
+			 * Only compensate bins that are still panned. */
+			float old = factor;
+			factor -= (factor - 1.f) * trim;
+			float mid = sum + 2.f * s[2];
+			float side = sum - 2.f * s[2];
+			float ratio = (mid + side * old * old) /
+				      (mid + side * factor * factor);
+			gain *= 1.f + (1.f - smooth(balance)) *
+				fminf(sqrtf(ratio) - 1.f, 0.36f);
+		}
 	}
 	return locked * factor;
 }
@@ -257,8 +280,8 @@ extern "C" __global__ void shape(const float2 *src, float2 *out,
 	const float *row = table + 6 * i;
 
 	if (!p[BYPASS]) {
-		float spread = width(l, r, stats + 3 * i, hz, p[RATE] / n, p);
 		float g = 0.5f * gain_at(hz, row, bands, p);
+		float spread = width(l, r, stats + 3 * i, hz, p[RATE] / n, p, g);
 
 		l = mul(l, row[0]);
 		r = mul(r, row[1]);

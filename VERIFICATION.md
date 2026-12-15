@@ -8,6 +8,53 @@ driver 620.85.02 · CUDA 13.5 · PipeWire 1.6.12 · Rust 1.100.1
 9.33 ms had dropouts.** Use the default for music. The reported delays
 exclude Bluetooth, DAC buffering and the acoustics of the headphones.
 
+## Apex Horizon
+
+The 48 kHz probe compared Horizon with Apex Clarity Deep on the RTX 5050
+at the default 2,048-point FFT. Both used identical input and output trims.
+
+| Measurement | Apex Clarity Deep | Apex Horizon |
+|---|---:|---:|
+| Left sweep separation | 11.45 dB | 21.05 dB |
+| Right sweep separation | 11.44 dB | 21.04 dB |
+| Music loudness | −8.12 LUFS | −7.95 LUFS |
+| Music true peak | −1.19 dBTP | −1.20 dBTP |
+| Worst center tone drop under bass bursts | 0.66 dB | 0.63 dB |
+| Worst side tone drop under bass bursts | 0.66 dB | 0.65 dB |
+
+On the 280 Hz to 9.6 kHz part of each hard-panned sweep, the opposite
+channel was about 9.6 dB quieter relative to the intended channel with
+Horizon. The combined stereo level on those sections changed by less than
+0.02 dB RMS. The music section gained 0.17 LU and the 30–80 Hz band gained
+0.17 dB before loudness matching. The AMD ZLUDA render of Horizon agreed
+with the NVIDIA readings above to two decimal places.
+
+The listening tradeoff is a more distinct hard pan with less of the
+inverted copy in the opposite ear. Some mixes may sound narrower.
+The added impulse cancels in mono. The adaptive level correction can
+still change the mono level of sounds panned to one side. The measurements
+cannot predict perceived elevation or listening preference.
+
+Run the comparison from the repository root after a release build.
+
+```bash
+mkdir -p bench
+target/release/nap-harness --generate-probe -o bench/probe.wav
+target/release/nap-harness bench/probe.wav --preset apex-clarity-deep -o bench/deep.wav
+target/release/nap-harness bench/probe.wav --preset apex-horizon \
+  --reference bench/deep.wav --probe -o bench/horizon.wav
+```
+
+The matrix tests cover 32, 44.1, 48, 96 and 192 kHz. They check that
+Horizon fits in Deep's existing partitions, keeps mono centered and
+limits the extra response below 120 Hz. The CUDA regression checks
+centered bass and midrange alongside two hard-panned tones. On a private
+PipeWire graph the Qt picker and step buttons switched between Deep and
+Horizon twice. Captured stereo cues changed with each selection, and
+the per-device choice survived reopening the app. A 30-second graph test
+switching through Deep, Horizon, bypass and Apex Voice measured 3,136
+frames of latency on both channels at 48 kHz with zero xruns.
+
 ## Samsung reference comparison
 
 The Rust [reference harness](README.md#compare-against-a-recording)

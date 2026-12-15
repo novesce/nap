@@ -177,6 +177,42 @@ fn width_leaves_center_anchored_and_folds_only_low_bass_to_mono() -> Result<()> 
 }
 
 #[test]
+fn horizon_reduces_hard_pan_spill_and_keeps_center_and_stereo_power() -> Result<()> {
+    let deep = serde_json::from_str(include_str!("../../presets/apex-clarity-deep.json"))?;
+    let horizon = serde_json::from_str(include_str!("../../presets/apex-horizon.json"))?;
+    let input: Vec<_> = (0..24 * FFT)
+        .map(|i| {
+            let center = 0.015 * (tone(i, 3) + tone(i, 85));
+            [center + 0.02 * tone(i, 28), center + 0.02 * tone(i, 42)]
+        })
+        .collect();
+    let a = render(&deep, &input)?;
+    let b = render(&horizon, &input)?;
+    let steady = 12 * FFT..23 * FFT;
+    let (a, b) = (&a[steady.clone()], &b[steady]);
+    for bin in [3, 85] {
+        let center = |audio| amplitude(audio, bin, [0.5, 0.5]);
+        let delta = 20. * (center(b) / center(a)).log10();
+        assert!(delta.abs() < 0.1, "center change {delta} dB at bin {bin}");
+        assert!(amplitude(b, bin, [0.5, -0.5]) < 0.001 * center(b));
+    }
+    let (left, right) = ([1., 0.], [0., 1.]);
+    for (bin, main, opposite) in [(28, left, right), (42, right, left)] {
+        let spill = |audio| amplitude(audio, bin, opposite) / amplitude(audio, bin, main);
+        let level = |audio| amplitude(audio, bin, main).hypot(amplitude(audio, bin, opposite));
+        let delta = 20. * (level(b) / level(a)).log10();
+        assert!(delta.abs() < 1., "pan level change {delta} dB at bin {bin}");
+        assert!(
+            spill(b) < 0.65 * spill(a),
+            "pan spill {} vs {} at bin {bin}",
+            spill(b),
+            spill(a)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn spatial_detail_lifts_quiet_sides_without_moving_center_or_hard_pans() -> Result<()> {
     let params = serde_json::from_str(r#"{"spatial_detail":1,"mono_bass_hz":0}"#)?;
     let input: Vec<_> = (0..12 * FFT)

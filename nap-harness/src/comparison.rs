@@ -116,13 +116,18 @@ struct Reading {
     levels: metrics::Levels,
     bands: [Power; BANDS.len()],
     dips: [Option<f64>; 2],
+    separation: [Option<f64>; 2],
 }
 
 fn measure(frames: &[Frame], rate: u32, stress: bool) -> Result<Reading> {
-    let (clip, dips) = if stress {
-        (probe::music(frames, rate)?, probe::dips(frames, rate)?)
+    let (clip, dips, separation) = if stress {
+        (
+            probe::music(frames, rate)?,
+            probe::dips(frames, rate)?,
+            probe::separation(frames, rate)?,
+        )
     } else {
-        (frames, [None; 2])
+        (frames, [None; 2], [None; 2])
     };
     let levels = metrics::levels(clip, rate)?;
     ensure!(
@@ -133,6 +138,7 @@ fn measure(frames: &[Frame], rate: u32, stress: bool) -> Result<Reading> {
         levels,
         bands: spectrum(clip, rate)?,
         dips,
+        separation,
     })
 }
 
@@ -150,6 +156,8 @@ fn summary(r: &Reading) -> Value {
         "crest_db": r.levels.crest,
         "worst_center_dip_db": r.dips[0],
         "worst_side_dip_db": r.dips[1],
+        "left_separation_db": r.separation[0],
+        "right_separation_db": r.separation[1],
     })
 }
 
@@ -199,17 +207,15 @@ pub(crate) fn report(
             println!("{label:<23} {x:>10.2} {y:>10.2}");
         }
         if stress {
-            for (i, label) in ["Worst center dip dB", "Worst side dip dB"]
-                .iter()
-                .enumerate()
-            {
+            for (label, x, y) in [
+                ("Worst center dip dB", a.dips[0], b.dips[0]),
+                ("Worst side dip dB", a.dips[1], b.dips[1]),
+                ("Left separation dB", a.separation[0], b.separation[0]),
+                ("Right separation dB", a.separation[1], b.separation[1]),
+            ] {
                 let format =
                     |v: Option<f64>| v.map(|x| format!("{x:.2}")).unwrap_or_else(|| "n/a".into());
-                println!(
-                    "{label:<23} {:>10} {:>10}",
-                    format(a.dips[i]),
-                    format(b.dips[i])
-                );
+                println!("{label:<23} {:>10} {:>10}", format(x), format(y));
             }
         }
         println!("Matched differences (dB). Wider images may lose more level in mono.");

@@ -12,6 +12,8 @@ const LENGTH: usize = 24 * RATE;
 const SONG: std::ops::Range<usize> = 1500 * MS..13_500 * MS;
 const BASS: [f64; 4] = [57., 79., 91., 115.];
 const PILOTS: [f64; 2] = [1677., 3929.];
+const SWEEP_START: f64 = 25.;
+const SWEEP_END: f64 = 16000.;
 
 fn fade(i: usize, n: usize, edge_ms: usize) -> f64 {
     let edge = i.min(n - 1 - i) as f64 / (edge_ms * MS) as f64;
@@ -58,8 +60,9 @@ pub(crate) fn generate() -> Audio {
         }
 
         // One-second logarithmic sweeps in mono, side, left and right.
-        let b = (16000_f64 / 25.).ln();
-        let sweep = (0.048 * fade(i, RATE, 20) * (TAU * 25. * (t * b).exp_m1() / b).sin()) as f32;
+        let b = (SWEEP_END / SWEEP_START).ln();
+        let sweep =
+            (0.048 * fade(i, RATE, 20) * (TAU * SWEEP_START * (t * b).exp_m1() / b).sin()) as f32;
         frames[18 * RATE + i] = [sweep, sweep];
         frames[19 * RATE + i] = [sweep, -sweep];
         frames[20 * RATE + i] = [sweep, 0.];
@@ -78,6 +81,22 @@ pub(crate) fn music(frames: &[Frame], rate: u32) -> Result<&[Frame]> {
         "expected a complete 24-second probe"
     );
     Ok(&frames[SONG])
+}
+
+/// Intended channel relative to opposite channel on each hard-panned
+/// sweep. Exclude mono bass and the high-frequency fade. Preserve the
+/// sign so a channel swap shows up as negative separation.
+pub(crate) fn separation(frames: &[Frame], rate: u32) -> Result<[Option<f64>; 2]> {
+    music(frames, rate)?;
+    let offset =
+        |hz: f64| (RATE as f64 * (hz / SWEEP_START).ln() / (SWEEP_END / SWEEP_START).ln()) as usize;
+    Ok(std::array::from_fn(|ch| {
+        let start = (20 + ch) * RATE;
+        let window = &frames[start + offset(280.)..start + offset(9600.)];
+        let energy = |c: usize| window.iter().map(|f| f64::from(f[c]).powi(2)).sum::<f64>();
+        let db = 10. * (energy(ch) / energy(1 - ch)).log10();
+        db.is_finite().then_some(db)
+    }))
 }
 
 /// Largest positive pilot attenuation in dB across the four bass bursts.
@@ -175,6 +194,24 @@ mod tests {
         };
         assert!((center - 6.0206).abs() < 0.01);
         assert!((side - 12.0412).abs() < 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn separation_tracks_each_pan_and_reports_undefined_ratios() -> Result<()> {
+        let Audio { mut frames, rate } = generate();
+        assert_eq!(separation(&frames, rate)?, [None, None]);
+        assert!(separation(&frames[..RATE], rate).is_err());
+        for [l, r] in &mut frames[20 * RATE..21 * RATE] {
+            *r = -*l * 0.1;
+        }
+        for [l, r] in &mut frames[21 * RATE..22 * RATE] {
+            *l = *r * 2.;
+        }
+        let [Some(left), Some(right)] = separation(&frames, rate)? else {
+            panic!("missing separation")
+        };
+        assert!((left - 20.).abs() < 0.01 && (right + 6.0206).abs() < 0.01);
         Ok(())
     }
 

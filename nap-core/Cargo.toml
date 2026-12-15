@@ -15,6 +15,7 @@ rtrb = "0.4"
 rustfft = "6.4"
 cudarc.workspace = true
 libloading = "0.9"
+oadec-render = { git = "https://github.com/blast1see/oadec", rev = "9592dc198e078647ff8e9ea0c5ed90c45185571d" }
 
 [dev-dependencies]
 stats_alloc = "0.1"

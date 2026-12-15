@@ -1,4 +1,5 @@
 //! Build a direct plus crossed stereo matrix off the audio thread.
+mod horizon;
 use crate::NapParams;
 use anyhow::{Context, Result, ensure};
 use cudarc::cufft::sys::float2;
@@ -28,12 +29,16 @@ unsafe extern "C" {
     fn mysofa_close(sofa: *mut c_void);
 }
 
-struct Sofa(*mut c_void);
+struct Sofa {
+    ptr: *mut c_void,
+    rate: u32,
+    len: usize,
+}
 
 impl Drop for Sofa {
     fn drop(&mut self) {
         // SAFETY: A non-null, uniquely owned handle from mysofa_open, closed once.
-        unsafe { mysofa_close(self.0) }
+        unsafe { mysofa_close(self.ptr) }
     }
 }
 
@@ -51,28 +56,35 @@ fn direction(q: [f32; 4], sign: f32) -> Result<[f32; 3]> {
     ])
 }
 
-fn sofa(path: &Path, rate: u32, orientation: [f32; 4]) -> Result<Matrix> {
-    let name = CString::new(path.as_os_str().as_encoded_bytes())?;
-    let (mut len, mut err) = (0, 0);
-    // SAFETY: NUL-terminated path and two live, nonaliasing output slots.
-    let ptr = unsafe { mysofa_open(name.as_ptr(), rate as f32, &mut len, &mut err) };
-    ensure!(!ptr.is_null(), "SOFA load failed (libmysofa status {err})");
-    let file = Sofa(ptr);
-    ensure!(
-        (1..=rate as i32 * 4).contains(&len),
-        "Invalid SOFA filter length"
-    );
-    let mut matrix = Matrix::default();
-    for (i, sign) in [1., -1.].into_iter().enumerate() {
-        let [x, y, z] = direction(orientation, sign)?;
-        let mut left = vec![0.; len as usize];
+impl Sofa {
+    fn open(path: &Path, rate: u32) -> Result<Self> {
+        let name = CString::new(path.as_os_str().as_encoded_bytes())?;
+        let (mut len, mut err) = (0, 0);
+        // SAFETY: NUL-terminated path and two live, nonaliasing output slots.
+        let ptr = unsafe { mysofa_open(name.as_ptr(), rate as f32, &mut len, &mut err) };
+        ensure!(!ptr.is_null(), "SOFA load failed (libmysofa status {err})");
+        let file = Self {
+            ptr,
+            rate,
+            len: len.max(0) as usize,
+        };
+        ensure!(
+            (1..=u64::from(rate) * 4).contains(&(file.len as u64)),
+            "Invalid SOFA filter length"
+        );
+        Ok(file)
+    }
+
+    /// Left and right responses with the SOFA delays applied in fractional samples.
+    fn responses(&self, [x, y, z]: [f32; 3]) -> Result<[Vec<f32>; 2]> {
+        let mut left = vec![0.; self.len];
         let mut right = left.clone();
         let (mut dl, mut dr) = (0., 0.);
         // SAFETY: The library supplies exactly len samples per channel. Both
         // vectors and both delay slots remain writable for the entire call.
         unsafe {
             mysofa_getfilter_float(
-                file.0,
+                self.ptr,
                 x,
                 y,
                 z,
@@ -82,20 +94,27 @@ fn sofa(path: &Path, rate: u32, orientation: [f32; 4]) -> Result<Matrix> {
                 &mut dr,
             )
         };
-        for (j, (ir, delay)) in [(left, dl), (right, dr)].into_iter().enumerate() {
+        let mut ears = [Vec::new(), Vec::new()];
+        for (h, (ir, delay)) in ears.iter_mut().zip([(left, dl), (right, dr)]) {
             ensure!((0.0..=1.).contains(&delay), "SOFA delay outside 0..1 s");
-            let samples = delay * rate as f32;
+            let samples = delay * self.rate as f32;
             let start = samples.floor() as usize;
             let frac = samples.fract();
-            let h = &mut matrix[2 * j + i];
             h.resize(start + ir.len() + 1, 0.);
             for (k, s) in ir.into_iter().enumerate() {
                 h[start + k] += s * (1. - frac);
                 h[start + k + 1] += s * frac;
             }
         }
+        Ok(ears)
     }
-    Ok(matrix)
+}
+
+fn sofa(path: &Path, rate: u32, orientation: [f32; 4]) -> Result<Matrix> {
+    let file = Sofa::open(path, rate)?;
+    let [ll, lr] = file.responses(direction(orientation, 1.)?)?;
+    let [rl, rr] = file.responses(direction(orientation, -1.)?)?;
+    Ok([ll, rl, lr, rr])
 }
 
 fn wav(mut reader: hound::WavReader<impl std::io::Read>, rate: u32) -> Result<Matrix> {
@@ -137,8 +156,12 @@ fn wav(mut reader: hound::WavReader<impl std::io::Read>, rate: u32) -> Result<Ma
 fn tactile_spatial(rate: u32) -> Result<Matrix> {
     const DATA: &[u8] = include_bytes!("../assets/tactile-spatial.irs");
     let native = wav(hound::WavReader::new(DATA)?, 48_000)?;
+    Ok(native.map(|h| resample(h, rate)))
+}
+
+fn resample(src: Vec<f32>, rate: u32) -> Vec<f32> {
     if rate == 48_000 {
-        return Ok(native);
+        return src;
     }
     // Offline windowed-sinc interpolation. Scale impulse area as the time
     // grid changes and band-limit before downsampling. No work on replay.
@@ -148,22 +171,21 @@ fn tactile_spatial(rate: u32) -> Result<Matrix> {
         let a = std::f64::consts::PI * x;
         if a.abs() < 1e-10 { 1. } else { a.sin() / a }
     };
-    Ok(native.map(|src| {
-        let len = (src.len() * rate as usize).div_ceil(48_000);
-        (0..len)
-            .map(|i| {
-                let pos = i as f64 * step;
-                let start = (pos as usize).saturating_sub(23);
-                let stop = (pos as usize + 25).min(src.len());
-                let mut sum = 0.;
-                for (k, sample) in src[start..stop].iter().enumerate() {
-                    let t = pos - (k + start) as f64;
-                    sum += f64::from(*sample) * sinc(t * cutoff) * sinc(t / 24.);
-                }
-                (step * cutoff * sum) as f32
-            })
-            .collect()
-    }))
+
+    let len = (src.len() * rate as usize).div_ceil(48_000);
+    (0..len)
+        .map(|i| {
+            let pos = i as f64 * step;
+            let start = (pos as usize).saturating_sub(23);
+            let stop = (pos as usize + 25).min(src.len());
+            let mut sum = 0.;
+            for (k, sample) in src[start..stop].iter().enumerate() {
+                let t = pos - (k + start) as f64;
+                sum += f64::from(*sample) * sinc(t * cutoff) * sinc(t / 24.);
+            }
+            (step * cutoff * sum) as f32
+        })
+        .collect()
 }
 
 fn add_tap(h: &mut Vec<f32>, offset: usize, gain: f32) {
@@ -206,6 +228,16 @@ fn matrix(p: &NapParams, rate: u32) -> Result<Matrix> {
                     "Invalid impulse sample"
                 );
                 *sample *= p.ir_mix;
+            }
+        }
+    }
+    if p.oadec_scene > 0. {
+        let side = resample(horizon::response()?, rate);
+        // Feed only the difference to the scene. Antisymmetric returns
+        // keep both the centered signal and the mono fold-down intact.
+        for (h, sign) in m.iter_mut().zip([1., -1., -1., 1.]) {
+            for (i, tap) in side.iter().enumerate() {
+                add_tap(h, i, sign * 0.5 * p.oadec_scene * tap);
             }
         }
     }
@@ -266,6 +298,43 @@ pub(crate) fn partitions(p: &NapParams, rate: u32, hop: usize) -> Result<(Vec<fl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn horizon_is_side_only_band_limited_and_fits_the_existing_partitions() -> Result<()> {
+        let horizon: NapParams =
+            serde_json::from_str(include_str!("../../presets/apex-horizon.json"))?;
+        let deep: NapParams =
+            serde_json::from_str(include_str!("../../presets/apex-clarity-deep.json"))?;
+        for rate in [32_000, 44_100, 48_000, 96_000, 192_000] {
+            let base = matrix(&deep, rate)?;
+            let scene = matrix(&horizon, rate)?;
+            assert_eq!(
+                scene.each_ref().map(Vec::len),
+                base.each_ref().map(Vec::len)
+            );
+            let mut spectrum = vec![Complex32::default(); 32768];
+            for (i, bin) in spectrum.iter_mut().take(scene[0].len()).enumerate() {
+                let [ll, rl, lr, rr] = std::array::from_fn(|j| scene[j][i] - base[j][i]);
+                assert!((ll + rl).abs() < 1e-6 && (lr + rr).abs() < 1e-6);
+                assert!((ll + lr).abs() < 1e-6 && (rl + rr).abs() < 1e-6);
+                bin.re = ll - rl;
+            }
+            FftPlanner::new()
+                .plan_fft_forward(spectrum.len())
+                .process(&mut spectrum);
+            let peak = |low: usize, high: usize| {
+                let bin = |hz| hz * spectrum.len() / rate as usize;
+                spectrum[bin(low)..=bin(high)]
+                    .iter()
+                    .map(|v| v.norm())
+                    .fold(0., f32::max)
+            };
+            assert!(peak(0, 120) < 0.01, "{rate} Hz bass {}", peak(0, 120));
+            assert!(peak(500, 8000) > 0.15);
+            assert!(peak(0, rate as usize / 2) < 0.245);
+        }
+        Ok(())
+    }
 
     #[test]
     fn embedded_tactile_preserves_center_across_sample_rates() -> Result<()> {
