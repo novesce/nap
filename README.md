@@ -7,7 +7,7 @@ interface and CUDA DSP kernels. NAP runs independently of Swift Audio
 and EasyEffects.
 
 **Apex Clarity Deep** is the default for new desktop installations.
-Choose from 14 built-in presets, set a default for every device or
+Choose from 15 built-in presets, set a default for every device or
 save a different sound for your speakers, headphones and earbuds.
 Closing the app leaves the audio service running.
 
@@ -211,6 +211,7 @@ confirm Bluetooth delivery.
 |---|---|
 | [`apex-clarity-deep`](presets/apex-clarity-deep.json) | Music. Adaptive midrange, stereo detail, deep kick and Tactile Spatial. Desktop default. |
 | [`apex-horizon`](presets/apex-horizon.json) | Headphone music. Deep with an oadec virtual speaker scene and less spill on hard pans. |
+| [`apex-reference`](presets/apex-reference.json) | Slightly warm stereo for headphones or speakers. Preserves the original panning and stereo bass. |
 | [`apex-movie`](presets/apex-movie.json) | Films. Centered dialogue, wider effects and tactile sub-bass. |
 | [`apex-voice`](presets/apex-voice.json) | Speech. Strongest center focus, level control and extra bass weight. |
 | [`movie`](presets/movie.json) | Samsung Movie-inspired balance with moderate dialogue focus and wide effects. |
@@ -223,6 +224,24 @@ confirm Bluetooth delivery.
 | `dap-dynamic` | Stronger leveling and attack, with a wider stereo image. |
 | `rich-spatial` | Wider stereo presentation and room reflections. |
 | `bypass` | Direct comparison at the same processing delay. |
+
+## Apex Reference
+
+Choose **Apex Reference** for a natural, slightly warm sound. It sits
+one step after **Apex Horizon** in the preset menu. Try it on an acoustic
+recording with a centered singer and instruments at the edges of the mix.
+
+Reference uses the same two broad EQ filters on both channels. A +1.2 dB
+low shelf at 120 Hz adds a little weight to bass notes. A −0.4 dB bell at
+5.6 kHz gently softens the edge of cymbals. Reference preserves the
+recording's stereo bass, panning and relative channel timing. Spatial
+effects, bass synthesis, adaptive EQ, multiband compression and leveling
+are off.
+
+The 2.5 dB input trim leaves room for the shelf. The −1 dBTP limiter
+remains available for peaks. Expect a lower playback level than Horizon,
+especially on dynamic tracks. Try the [level-matched listening test](tests/listen/README.md)
+or see the [digital measurements](VERIFICATION.md#apex-reference).
 
 ## Apex Horizon
 

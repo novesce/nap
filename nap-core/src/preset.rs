@@ -166,7 +166,7 @@ fn neutral() -> NapParams {
 }
 
 const BALANCED: &str = include_str!("../../presets/tactile-spatial-balanced.json");
-const BUILTINS: [(&str, &str); 14] = [
+const BUILTINS: [(&str, &str); 15] = [
     (
         "apex-clarity-deep",
         include_str!("../../presets/apex-clarity-deep.json"),
@@ -174,6 +174,10 @@ const BUILTINS: [(&str, &str); 14] = [
     (
         "apex-horizon",
         include_str!("../../presets/apex-horizon.json"),
+    ),
+    (
+        "apex-reference",
+        include_str!("../../presets/apex-reference.json"),
     ),
     ("apex-movie", include_str!("../../presets/apex-movie.json")),
     ("apex-voice", include_str!("../../presets/apex-voice.json")),

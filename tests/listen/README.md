@@ -9,6 +9,13 @@ cargo build --release --locked
 python tests/listen/build.py
 ```
 
+This command builds a level-matched comparison of Apex Reference,
+the original stereo signal and Apex Horizon.
+
+```bash
+python tests/listen/build.py --challenger apex-reference --against bypass apex-horizon
+```
+
 Open `bench/nap-listening-test.html` in a browser. The default clip is a
 16-second original groove with bass, drums, quiet stereo plucks and a
 centered melody. To use your own track instead, select an excerpt of up to

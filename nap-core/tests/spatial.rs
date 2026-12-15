@@ -177,6 +177,47 @@ fn width_leaves_center_anchored_and_folds_only_low_bass_to_mono() -> Result<()> 
 }
 
 #[test]
+fn reference_preserves_stereo_bass_pan_and_level_contrast() -> Result<()> {
+    let p = serde_json::from_str(include_str!("../../presets/apex-reference.json"))?;
+    // Two passages 24 dB apart. Bass is in opposite polarity, the vocal
+    // tone is centered and the treble is hard right. Stay below the limiter.
+    let quiet = 10_f32.powf(-24. / 20.);
+    let input: Vec<_> = (0..24 * FFT)
+        .map(|i| {
+            let gain = 0.1 * if i < 12 * FFT { quiet } else { 1. };
+            let bass = tone(i, 2);
+            let center = tone(i, 43);
+            [
+                gain * (center + bass),
+                gain * (center - bass + tone(i, 239)),
+            ]
+        })
+        .collect();
+    let output = render(&p, &input)?;
+    let soft = &output[4 * FFT..10 * FFT];
+    let loud = &output[16 * FFT..22 * FFT];
+    for (bin, channel, null, gain_db) in [
+        (2, [0.5, -0.5], [0.5, 0.5], -1.35),
+        (43, [0.5, 0.5], [0.5, -0.5], -2.51),
+        (239, [0., 1.], [1., 0.], -2.9),
+    ] {
+        let level = amplitude(loud, bin, channel);
+        let gain = 20. * (level / 0.1).log10();
+        let contrast = 20. * (level / amplitude(soft, bin, channel)).log10();
+        assert!((gain - gain_db).abs() < 0.08, "gain {gain} dB at bin {bin}");
+        assert!(
+            (contrast - 24.).abs() < 0.01,
+            "contrast {contrast} dB at bin {bin}"
+        );
+        assert!(
+            amplitude(loud, bin, null) < level * 1e-5,
+            "leak at bin {bin}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn horizon_reduces_hard_pan_spill_and_keeps_center_and_stereo_power() -> Result<()> {
     let deep = serde_json::from_str(include_str!("../../presets/apex-clarity-deep.json"))?;
     let horizon = serde_json::from_str(include_str!("../../presets/apex-horizon.json"))?;

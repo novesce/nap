@@ -8,6 +8,38 @@ driver 620.85.02 · CUDA 13.5 · PipeWire 1.6.12 · Rust 1.100.1
 9.33 ms had dropouts.** Use the default for music. The reported delays
 exclude Bluetooth, DAC buffering and the acoustics of the headphones.
 
+## Apex Reference
+
+At 48 kHz with a 2,048-point FFT, the music section of the same
+24-second probe gave the following results before loudness matching.
+
+| Measurement | Bypass | Apex Reference | Apex Horizon |
+|---|---:|---:|---:|
+| Integrated loudness | −15.72 LUFS | −17.72 LUFS | −7.95 LUFS |
+| True peak | −1.39 dBTP | −3.35 dBTP | −1.20 dBTP |
+| Crest factor | 15.68 dB | 15.62 dB | 8.18 dB |
+
+The volume difference depends on the recording. Reference leaves 2.5 dB
+of input headroom. On a separate multitone test, its 40 Hz response was
+1.18 dB above 1 kHz and its 6 kHz response was 0.38 dB below 1 kHz. A
+90° phase difference at 40 Hz stayed at 90°. The opposite channel remained
+silent during steady hard-left and hard-right tests. These measurements
+describe the digital output before any headphone, speaker or room response.
+
+The CUDA regression checks a 24 dB level step below the limiter using
+opposite-polarity bass, a centered midrange tone and a hard-right treble
+tone. It checks gain, channel isolation and contrast for all three.
+
+```bash
+cargo test --release --locked -p nap-core --test spatial reference_preserves
+cargo build --release --locked -p nap-harness
+mkdir -p bench
+target/release/nap-harness --generate-probe -o bench/probe.wav
+target/release/nap-harness bench/probe.wav --preset bypass -o bench/bypass.wav
+target/release/nap-harness bench/probe.wav --preset apex-reference \
+  --reference bench/bypass.wav --probe -o bench/reference.wav
+```
+
 ## Apex Horizon
 
 The 48 kHz probe compared Horizon with Apex Clarity Deep on the RTX 5050

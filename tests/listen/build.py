@@ -113,6 +113,8 @@ def main():
     ap.add_argument("input", nargs="?", type=Path)
     ap.add_argument("--start", type=float, default=0, help="Clip start in seconds")
     ap.add_argument("--challenger", default="apex", help="NAP preset ID")
+    ap.add_argument("--against", nargs=2, default=["samsung-music-tactile", "dap-music"],
+                    metavar=("FIRST", "SECOND"), help="Two built-in preset IDs for comparison")
     ap.add_argument("--harness", type=Path, default=ROOT / "target/release/nap-harness")
     ap.add_argument("-o", "--output", type=Path, default=ROOT / "bench/nap-listening-test.html")
     args = ap.parse_args()
@@ -132,7 +134,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         source, wet = Path(d)/"dry.wav", Path(d)/"wet.wav"
         ff(*RAW, "-i", "-", "-c:a", "pcm_f32le", source, raw=dry.astype("<f4").tobytes())
-        for slug in [args.challenger, "samsung-music-tactile", "dap-music"]:
+        for slug in [args.challenger, *args.against]:
             if not re.fullmatch(r"[a-z0-9-]+", slug):
                 ap.error("Expected a NAP preset ID.")
             preset = ROOT / "presets" / (slug + ".json")
