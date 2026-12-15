@@ -497,6 +497,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
+name = "nap-atmos"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cudarc",
+ "hound",
+ "libloading 0.9.1",
+ "oadec-engine",
+ "oadec-render",
+ "rustix",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "nap-core"
 version = "0.1.0"
 dependencies = [
@@ -612,11 +627,57 @@ version = "0.14.0"
 source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
 
 [[package]]
+name = "oadec-diag"
+version = "0.14.0"
+source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
+
+[[package]]
+name = "oadec-eac3"
+version = "0.14.0"
+source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
+dependencies = [
+ "log",
+ "oadec-bits",
+ "oadec-diag",
+ "oadec-emdf",
+ "thiserror",
+]
+
+[[package]]
 name = "oadec-emdf"
 version = "0.14.0"
 source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
 dependencies = [
  "oadec-bits",
+ "thiserror",
+]
+
+[[package]]
+name = "oadec-engine"
+version = "0.14.0"
+source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
+dependencies = [
+ "anyhow",
+ "oadec-bits",
+ "oadec-diag",
+ "oadec-eac3",
+ "oadec-emdf",
+ "oadec-joc",
+ "oadec-render",
+ "oadec-spatial",
+ "oadec-truehd",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "oadec-joc"
+version = "0.14.0"
+source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
+dependencies = [
+ "oadec-bits",
+ "oadec-emdf",
  "thiserror",
 ]
 
@@ -635,6 +696,18 @@ name = "oadec-spatial"
 version = "0.14.0"
 source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
 dependencies = [
+ "oadec-emdf",
+ "thiserror",
+]
+
+[[package]]
+name = "oadec-truehd"
+version = "0.14.0"
+source = "git+https://github.com/blast1see/oadec?rev=9592dc198e078647ff8e9ea0c5ed90c45185571d#9592dc198e078647ff8e9ea0c5ed90c45185571d"
+dependencies = [
+ "log",
+ "oadec-bits",
+ "oadec-diag",
  "oadec-emdf",
  "thiserror",
 ]

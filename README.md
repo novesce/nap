@@ -11,6 +11,10 @@ Choose from 15 built-in presets, set a default for every device or
 save a different sound for your speakers, headphones and earbuds.
 Closing the app leaves the audio service running.
 
+**[nap-atmos](#local-atmos-files)** renders local TrueHD Atmos and
+E-AC-3 JOC tracks to stereo WAV for headphones. This standalone command
+supports CPU, NVIDIA CUDA and experimental AMD ZLUDA processing.
+
 [Install](#install-on-arch-or-cachyos) · [Devices](#devices-and-presets) · [GPU tuning](#tune-a-device) · [AMD setup](ZLUDA.md) · [Latency](#latency) · [Tests](VERIFICATION.md) · [GPLv3](LICENSE)
 
 ![NAP showing Apex Clarity Deep on example stereo outputs](desktop/nap.png)
@@ -21,8 +25,9 @@ are optional. NAP falls back to system fonts and leaves desktop settings alone.
 
 ## Install on Arch or CachyOS
 
-Use your normal account for the installer. You need Rust 1.99 or newer,
-the CUDA toolkit to compile PTX and a working GPU runtime.
+For **live stereo processing**, use your normal account for the installer.
+You need Rust 1.99 or newer, the CUDA toolkit to compile PTX and a working
+GPU runtime. For local files only, skip to the [standalone install](#local-atmos-files).
 If you already use rustup, omit `rust` from the package list. These
 steps assume a PipeWire desktop with WirePlumber and systemd user services.
 
@@ -53,8 +58,8 @@ You can also run `./install.sh --gui --outputs` in one step on a configured
 machine. Look for **NAP** in your application menu. **--outputs** enables
 automatic routing at login and resets a previously pinned output to
 Automatic. It preserves preset assignments. Cargo fetches the pinned oadec
-renderer on the first build. Apex Horizon includes its ear measurements
-and needs no separate oadec installation.
+libraries on the first build. All installer modes include `nap-atmos`.
+For MP4 and Matroska input, also run `sudo pacman -S --needed ffmpeg`.
 
 * `./install.sh` installs the CLI tools under `~/.local/bin`. Building without
   the GUI needs no Qt packages. Set `NVCC` or `QMAKE` if the compiler or Qt 6
@@ -75,6 +80,83 @@ older `pw-gpudap.service` unit, use that name in the restart command.
 ```bash
 ./install.sh --gui
 systemctl --user restart pw-nap.service
+```
+
+## Local Atmos files
+
+Use `nap-atmos` when you have the original, unencrypted object track.
+It decodes the objects with [oadec](THIRD_PARTY.md#apex-horizon-and-nap-atmos),
+places them on a virtual 7.1.4 layout and uses measured KEMAR ear responses
+to produce a binaural mix. The result is a 48 kHz, two-channel float32 WAV.
+
+**Standalone install on Arch or CachyOS** requires Rust 1.99 or newer. Skip
+`rust` in the package list if you use rustup. Building this package alone
+requires no CUDA toolkit, GPU, PipeWire service or Qt installation. If you
+already ran `./install.sh`, skip to the render command below.
+
+```bash
+sudo pacman -S --needed base-devel git rust ffmpeg
+git clone https://github.com/novesce/nap.git
+cd nap
+cargo build --release --locked -p nap-atmos
+install -Dm755 "${CARGO_TARGET_DIR:-target}/release/nap-atmos" "$HOME/.local/bin/nap-atmos"
+```
+
+Replace the input path with your track and choose a new `.wav` filename
+in an existing folder. Temporary files use that same folder. Allow about
+2 GiB of free space for a long render.
+
+```bash
+~/.local/bin/nap-atmos "$HOME/Music/scene.mka" "$HOME/Music/scene-headphones.wav"
+```
+
+* **Input** must be 48 kHz, up to 30 minutes, with an encoded audio
+  track under 512 MiB. Raw extensions are `.thd`, `.truehd`, `.mlp`
+  (TrueHD Atmos), `.ec3` and `.eac3` (JOC).
+* **Containers** up to 16 GiB can be `.mp4`, `.m4a`, `.m4v`, `.mov`,
+  `.mka` or `.mkv`. FFprobe and FFmpeg select and copy one compatible
+  stream, preferring a profile marked Atmos. If several tracks qualify,
+  extract the desired language first. The decoder checks the audio itself
+  for object data. Plain stereo and channel-only 7.1 are rejected.
+* **Output** is saved only on success. Existing files are preserved.
+  A single gain adjustment keeps sample peaks at or below 0.89 full scale
+  without boosting quiet mixes. The command prints one JSON line with the
+  actual `backend`, `format`, `objects` when known, `rate`, `frames` and
+  `gain_db`. The `lossy` flag indicates a loss of program information
+  reported by oadec. It does not describe the source codec's compression.
+
+Rendering changes no desktop settings and applies no Apex preset. Play
+the WAV in your usual player. If live NAP is active, select **Bypass** to
+hear the render alone. The live path receives stereo from PipeWire.
+[Apex Horizon](#apex-horizon) can spatialize that stereo mix, but cannot
+recover the original objects. Protected Apple Music streams cannot be
+imported into `nap-atmos`. See the [offline checks](VERIFICATION.md#local-atmos-files).
+
+### Choose a rendering backend
+
+The CPU decodes and positions the objects. The GPU option runs the
+256-tap filter for each of 11 speakers and both ears, then adds the
+low-frequency effects channel to both ears. GPU startup and transfers
+can make the complete job slower than a CPU render.
+
+| `--backend` | Behavior |
+|---|---|
+| `auto` (default) | Tries ZLUDA if `NAP_ZLUDA_DIR` is set, otherwise native CUDA. Falls back to CPU if the GPU path fails. |
+| `cpu` | Uses oadec's CPU renderer without initializing a GPU. |
+| `cuda` | Requires the NVIDIA driver and a compatible GPU. Builds without embedded PTX also need NVRTC. |
+| `zluda` | Requires embedded PTX, a compatible AMD GPU, HIP and a trusted private ZLUDA directory. Defaults to `~/.local/opt/zluda` if `NAP_ZLUDA_DIR` is unset. |
+
+The command-line option overrides `NAP_ATMOS_BACKEND`. Explicit GPU
+requests fail if the selected driver is unavailable. To embed PTX,
+install `cuda` and make `nvcc` available on `PATH` before building, or
+set `NVCC=/opt/cuda/bin/nvcc` on the Cargo command. For AMD, see the
+[ZLUDA setup](ZLUDA.md#requirements). The standalone renderer needs
+the private `libcuda.so` and uses direct convolution without cuFFT.
+
+```bash
+~/.local/bin/nap-atmos --backend cpu scene.ec3 reference.wav
+~/.local/bin/nap-atmos --backend cuda scene.ec3 nvidia.wav
+NAP_ZLUDA_DIR="$HOME/.local/opt/zluda" ~/.local/bin/nap-atmos --backend zluda scene.ec3 amd.wav
 ```
 
 ## Devices and presets
@@ -547,7 +629,9 @@ mkdir -p ~/.config/nap/presets
 
 ## Verification
 
-Run from the repository root with Qt 6 and a working native CUDA device.
+For the standalone CPU renderer, run
+`cargo test --release --locked -p nap-atmos` from the repository root.
+The full desktop suite below needs Qt 6 and a working native CUDA device.
 
 ```bash
 sudo pacman -S --needed jq dbus python python-numpy ffmpeg libpulse pipewire-pulse

@@ -15,6 +15,7 @@ for flag in "$@"; do
         -h|--help)
             echo 'Usage: ./install.sh [--no-build] [--gui] [--outputs | --headphones]'
             echo 'Install NAP in ~/.local/bin. --gui adds the Qt 6 desktop app.'
+            echo 'nap-atmos also uses ffmpeg and ffprobe to import local MP4 and Matroska files.'
             echo '--outputs enables automatic stereo routing at login.'
             echo '--headphones keeps an existing selection or pins the current Bluetooth output.'
             exit 0 ;;
@@ -22,7 +23,7 @@ for flag in "$@"; do
     esac
 done
 
-commands=(pw-nap nap-harness nap-tune nap-headphones)
+commands=(pw-nap nap-harness nap-tune nap-headphones nap-atmos)
 options=()
 if [[ $gui == yes ]]; then
     commands+=(nap-gui)

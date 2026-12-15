@@ -1,0 +1,18 @@
+[package]
+name = "nap-atmos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Offline headphone rendering of local TrueHD Atmos and E-AC-3 JOC tracks"
+
+[dependencies]
+anyhow.workspace = true
+cudarc.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+rustix = { version = "1", features = ["pipe"] }
+hound = "3.5"
+libloading = "0.9"
+oadec-engine = { git = "https://github.com/blast1see/oadec", rev = "9592dc198e078647ff8e9ea0c5ed90c45185571d" }
+oadec-render = { git = "https://github.com/blast1see/oadec", rev = "9592dc198e078647ff8e9ea0c5ed90c45185571d" }

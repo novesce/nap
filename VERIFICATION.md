@@ -8,6 +8,54 @@ driver 620.85.02 · CUDA 13.5 · PipeWire 1.6.12 · Rust 1.100.1
 9.33 ms had dropouts.** Use the default for music. The reported delays
 exclude Bluetooth, DAC buffering and the acoustics of the headphones.
 
+## Local Atmos files
+
+The [standalone renderer](README.md#local-atmos-files) passed a clean
+`cargo build --release --locked --offline -p nap-atmos` in a Linux
+sandbox with cached dependencies, an empty target directory, no GPU
+devices and no CUDA toolkit. The six regular tests passed there. The
+additional CUDA test passed on the RTX 5050. Clippy passed with warnings
+denied. The default and full desktop workspace builds also succeeded.
+
+The fixture checks used the [oadec test scenes](https://github.com/blast1see/oadec/tree/9592dc198e078647ff8e9ea0c5ed90c45185571d/crates/oadec-cli/tests/fixtures)
+and [E-AC-3 test tones](https://github.com/blast1see/oadec/tree/9592dc198e078647ff8e9ea0c5ed90c45185571d/crates/oadec-eac3/tests/fixtures)
+at the locked revision. Each row compares both the RTX 5050 CUDA render
+and the Radeon 780M ZLUDA render to the CPU output. All six files decoded
+to stereo float32 WAV at 48 kHz. Errors are absolute sample differences
+relative to full scale.
+
+| Source | Inputs tested | Output frames per file | Largest GPU error |
+|---|---|---:|---:|
+| `authored-scene.mlp`, TrueHD Atmos | Raw, Matroska audio | 96,000 | 4.48 × 10⁻⁸ |
+| `authored-scene.ec3`, E-AC-3 JOC | Raw, MP4, multitrack Matroska | 96,512 | 6.34 × 10⁻⁸ |
+| `joc-512-tones.ec3`, height and LFE | Raw | 36,608 | 1.79 × 10⁻⁷ |
+
+FFmpeg 9.1 remuxed the container inputs by stream copy. The CPU WAVs
+from raw and remuxed inputs matched byte for byte. The multitrack case
+had ordinary AC-3 first, followed by JOC and TrueHD. It selected JOC.
+The stereo and channel-only 7.1 E-AC-3 controls both failed without
+publishing output. With GPU devices hidden, explicit CUDA and ZLUDA
+failed, and both automatic modes produced the same CPU WAV.
+
+The CUDA regression compares 262,151 frames across 16,384-frame
+boundaries, including LFE and a final seven-frame block. Peak error was
+2.09 × 10⁻⁷. With both renderers initialized, one run took 27.3 ms for
+the CPU binaural mix and 15.5 ms for GPU mixing including transfers and
+the WAV write. This excludes object decoding and GPU initialization.
+For the **complete command**, 60 copies of the raw JOC scene joined
+into a 120.95-second stream took a median of **2.12 s on CPU and 2.45 s
+on CUDA** over three runs each. GPU startup and feeding the 12 channels
+matter. These checks measure numerical agreement and elapsed time on
+this laptop. They do not assess headphone fit or perceived direction.
+
+Run the regular tests first. The last command requires native NVIDIA CUDA.
+
+```bash
+cargo test --release --locked -p nap-atmos
+cargo clippy --release --locked -p nap-atmos --all-targets -- -D warnings
+cargo test --release --locked -p nap-atmos -- --ignored --nocapture
+```
+
 ## Apex Reference
 
 At 48 kHz with a 2,048-point FFT, the music section of the same

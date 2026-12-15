@@ -14,16 +14,26 @@ Its SHA-256 is `80f22dd0c41b5b46234c0aa13be740183300fdd6485be478a90e2d3c8a4adf29
 See the [KEMAR data notice](nap-core/assets/MIT-KEMAR-data.txt). The build
 embeds the file directly from this repository.
 
-## Apex Horizon
+## Apex Horizon and nap-atmos
 
-NAP uses the panner and binaural renderer from
+Both paths use the panner and binaural renderer from
 [oadec-render 0.14.0 by blast1see](https://github.com/blast1see/oadec/tree/9592dc198e078647ff8e9ea0c5ed90c45185571d/crates/oadec-render)
 under [GPL-3.0-only](https://github.com/blast1see/oadec/blob/9592dc198e078647ff8e9ea0c5ed90c45185571d/LICENSE).
-NAP supplies the stereo scene and its own CUDA processing. No encoded
-media tracks or decoder executable are included.
+Apex Horizon creates its own virtual scene from stereo and uses NAP's
+CUDA processing during playback.
 
-[horizon-hrir.f32le](nap-core/assets/horizon-hrir.f32le) is derived from
-the normal-pinna KEMAR measurements by **Bill Gardner and Keith Martin,
+The separate [nap-atmos](README.md#local-atmos-files) command links
+[oadec-engine 0.14.0](https://github.com/blast1see/oadec/tree/9592dc198e078647ff8e9ea0c5ed90c45185571d/crates/oadec-engine)
+and its TrueHD, E-AC-3 and JOC decoders at the same GPL-3.0-only revision.
+It decodes the tracks and renders virtual speaker feeds on the CPU.
+The CPU path uses oadec's binaural renderer. The CUDA and ZLUDA paths
+use [NAP's own convolution kernel](nap-atmos/src/binaural.cu) with
+the same ear responses and oadec's LFE gain. For MP4 and Matroska files it invokes
+the system `ffprobe` and `ffmpeg` programs to select and extract a stream.
+NAP ships no encoded media or FFmpeg binaries.
+
+Both paths embed the same [horizon-hrir.f32le](nap-core/assets/horizon-hrir.f32le)
+bank, derived from the normal-pinna KEMAR measurements by **Bill Gardner and Keith Martin,
 MIT Media Laboratory, 1994**. See the [data notice](nap-core/assets/MIT-KEMAR-data.txt).
 It contains the first 256 stereo samples per direction at 48 kHz, with
 a 32-sample taper, interleaved left then right in oadec's 7.1.4 speaker
@@ -48,8 +58,8 @@ The embedded bank has SHA-256
 The hybrid preset uses reference points from the balanced intelligent EQ
 target in a Samsung headphone configuration. The target shapes NAP's own
 adaptive equalizer. Its smoothing, level limits, stereo renderer and bass
-processing are independent implementations. NAP contains no phone firmware,
-vendor audio libraries or Atmos object decoder.
+processing are independent implementations. NAP contains no phone firmware
+or vendor audio libraries. The live Music preset operates on stereo PCM.
 
 ## Dependencies
 
