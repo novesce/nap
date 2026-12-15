@@ -29,6 +29,12 @@ impl PresetSender {
         }
     }
 
+    /// The worker returns the previous graph only after the new one has
+    /// taken over, including when switching on the idle tick.
+    pub fn switching(&self) -> bool {
+        self.spare.is_none() && self.retired.is_empty()
+    }
+
     /// Publish only fully loaded parameters. At most one fade is pending.
     pub fn enqueue(&mut self, p: &NapParams) -> Result<()> {
         self.collect();

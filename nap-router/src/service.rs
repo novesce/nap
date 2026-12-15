@@ -153,6 +153,7 @@ impl Route {
         // any PipeWire ports. Keep checking for an early exit or shutdown.
         let cold = started && std::env::var_os("NAP_ZLUDA_DIR").is_some_and(|s| !s.is_empty());
         let until = Instant::now() + Duration::from_secs(if cold { 60 } else { 8 });
+        let mut recheck = Instant::now() + Duration::from_millis(300);
         while Instant::now() < until {
             if stopping() {
                 return Ok(());
@@ -163,6 +164,19 @@ impl Route {
             {
                 required = Some(links);
                 break;
+            }
+            // A Bluetooth profile change can remove this particular sink
+            // while its ports are appearing. Let the queued event pick the
+            // new instance instead of timing out and exiting the service.
+            if Instant::now() >= recheck {
+                if !Sinks::read()?
+                    .outputs
+                    .iter()
+                    .any(|d| d.id == out.id && d.sink == out.sink)
+                {
+                    return Ok(());
+                }
+                recheck = Instant::now() + Duration::from_millis(300);
             }
             thread::sleep(Duration::from_millis(if cold { 200 } else { 80 }));
         }

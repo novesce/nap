@@ -10,6 +10,7 @@ Item {
         id: mock
         property var replies: []
         property var last
+        property bool failNext: false
         property var state: initial()
         function initial() {
             return {
@@ -19,19 +20,31 @@ Item {
                     id, name:id, curve_db:[0,1], width:1, sub_bass:1, music_eq:1, ceiling_db:-1
                 })),
                 preset:"apex", overrides:{jack:"deep"}, selected:"auto", active:"jack",
-                live:{preset:"deep", rate:48000}, running:true, backend:"CUDA", has_zluda:true
+                live:{preset:"deep", rate:48000}, is_default:true, running:true, backend:"CUDA", has_zluda:true
             }
         }
         function request(raw) {
             const r = JSON.parse(raw)
             if (r.action !== "refresh") last = r
             if (r.action === "assign") {
+                if (failNext) {
+                    failNext = false
+                    replies.push(JSON.stringify({error:"Preset unavailable"}))
+                    return
+                }
                 if (r.all) state.overrides = {}
                 if (r.device) state.overrides[r.device] = r.preset
                 else state.preset = r.preset
             }
             if (r.action === "reset") delete state.overrides[r.device]
-            if (r.action === "route") state.active = state.selected = r.device
+            if (r.action === "route") {
+                state.active = state.selected = r.device
+                state.is_default = true
+            }
+            if (["assign","reset","route"].includes(r.action) && state.active)
+                state.live.preset = state.overrides[state.active] || state.preset
+            if (r.action === "compare")
+                state.live.preset = r.bypass ? "bypass" : state.overrides[state.active] || state.preset
             if (r.action === "gpu") state.backend = r.zluda ? "ZLUDA" : "CUDA"
             replies.push(JSON.stringify(r.action === "tune"
                 ? {preview:{tested:42, peak_db:-1, bass_db:3}} : {view:state}))
@@ -45,6 +58,7 @@ Item {
             failOnWarning(/Unable to assign|Binding loop|TypeError|ReferenceError/)
             tryCompare(app, "action", "")
             mock.last = null
+            mock.failNext = false
             mock.state = mock.initial()
             app.initialized = false
             app.request({action:"refresh"})
@@ -62,7 +76,7 @@ Item {
             }
         }
         function click(label) {
-            const control = button(app.contentItem, label)
+            const control = button(app.contentItem, label) || button(app.header, label)
             verify(control && control.enabled, label)
             mouseClick(control)
         }
@@ -83,31 +97,81 @@ Item {
             pick("deviceList", 0)
             compare(app.scope, "")
             pick("presetBox", 2)
-            click("Set default")
+            dialog("replace", Dialog.Cancel)
+            compare(app.desired, "apex")
+            compare(mock.last, null)
+            pick("presetBox", 2)
+            dialog("replace", Dialog.Save)
             sent({action:"assign", device:"", preset:"music", all:false})
             compare(app.overrideCount, 1)
-            click("Apply to all")
-            dialog("replace", Dialog.Cancel)
-            compare(app.overrideCount, 1)
+            compare(app.view.live.preset, "deep")
             click("Apply to all")
             dialog("replace", Dialog.Apply)
             sent({action:"assign", device:"", preset:"music", all:true})
             compare(app.overrideCount, 0)
+            compare(app.view.live.preset, "music")
+            pick("presetBox", 1)
+            sent({action:"assign", device:"", preset:"deep", all:false})
+            compare(app.view.live.preset, "deep")
         }
         function test_device() {
             compare(app.scope, "jack")
             compare(app.assigned, "deep")
+            pick("presetBox", 2)
+            sent({action:"assign", device:"jack", preset:"music", all:false})
+            compare(app.view.live.preset, "music")
+            compare(findChild(app, "presetState").text, "Active")
             click("Use default")
             sent({action:"reset", device:"jack"})
             compare(app.assigned, "apex")
+            compare(app.view.live.preset, "apex")
             pick("deviceList", 2)
             pick("presetBox", 2)
-            click("Apply to device")
             sent({action:"assign", device:"pc", preset:"music", all:false})
             compare(app.view.active, "jack")
-            pick("routeBox", 2)
+            compare(app.view.live.preset, "apex")
+            click("Play here")
             sent({action:"route", device:"pc"})
             compare(app.hardware.id, "pc")
+            compare(app.view.live.preset, "music")
+            pick("routeBox", 1)
+            sent({action:"route", device:"jack"})
+            compare(app.scope, "jack")
+            compare(app.view.live.preset, "apex")
+        }
+        function test_failed_selection() {
+            mock.failNext = true
+            pick("presetBox", 2)
+            sent({action:"assign", device:"jack", preset:"music", all:false})
+            compare(app.notice, "Preset unavailable")
+            compare(app.desired, "deep")
+            compare(findChild(app, "presetBox").currentIndex, 1)
+            compare(app.view.live.preset, "deep")
+        }
+        function test_select_while_bypassed() {
+            click("Bypass")
+            sent({action:"compare", bypass:true})
+            compare(findChild(app, "presetState").text, "Bypassed")
+            pick("presetBox", 2)
+            sent({action:"assign", device:"jack", preset:"music", all:false})
+            compare(findChild(app, "presetState").text, "Active")
+        }
+        function test_other_default() {
+            mock.state.is_default = false
+            app.request({action:"refresh"})
+            tryCompare(app, "action", "")
+            compare(app.liveSelection, false)
+            click("Play here")
+            sent({action:"route", device:"jack"})
+            compare(app.liveSelection, true)
+        }
+        function test_explicit_global_scope() {
+            pick("deviceList", 0)
+            mock.state.active = "pc"
+            app.request({action:"refresh"})
+            tryCompare(app, "action", "")
+            compare(app.scope, "")
+            compare(mock.last, null)
         }
         function test_bluetooth_call_mode() {
             const phone = mock.state.outputs.shift()
@@ -128,9 +192,11 @@ Item {
             verify(help.mapToItem(list, 0, help.height).y <= list.height)
             mock.state.outputs.unshift(phone)
             mock.state.unavailable = []
+            mock.state.active = phone.id
             app.request({action:"refresh"})
             tryCompare(list, "count", 3)
             compare(picker.displayText, phone.name)
+            compare(app.scope, phone.id)
             compare(mock.last, null)
         }
         function test_tune() {

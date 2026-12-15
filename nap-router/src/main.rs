@@ -111,6 +111,7 @@ fn list_outputs() -> Result<()> {
             "unavailable": sinks.unavailable,
             "selected": cfg.selected,
             "active": active,
+            "is_default": sinks.virtual_present && audio::default_sink()? == VIRTUAL,
             "preset": cfg.preset,
             "overrides": cfg.overrides,
         })

@@ -9,6 +9,8 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
+    thread,
+    time::Duration,
 };
 
 #[derive(Deserialize)]
@@ -99,14 +101,40 @@ fn routes() -> Result<Value> {
 
 fn status(line: &str) -> Value {
     let mut fields = json!({});
+    // The final field can be a legacy preset filename containing spaces.
+    let line = if let Some((prefix, preset)) = line.split_once(" preset=") {
+        fields["preset"] = json!(preset);
+        prefix
+    } else {
+        line
+    };
     for pair in line.split_ascii_whitespace() {
         if let Some((key, value)) = pair.split_once('=')
-            && matches!(key, "rate" | "preset" | "backend")
+            && matches!(key, "rate" | "backend" | "switching")
         {
             fields[key] = json!(value);
         }
     }
     fields
+}
+
+// The router saves inactive profiles without changing playback. For an
+// active change wait for the worker to complete its fade or idle handoff.
+fn confirm(
+    view: &mut Value,
+    expected: &str,
+    mut read: impl FnMut() -> Result<Value>,
+) -> Result<()> {
+    let mut polls = 0;
+    while view["live"]["preset"] != expected || view["live"]["switching"] == "1" {
+        ensure!(
+            polls < 20,
+            "Could not confirm {expected} on the active output. Check the playback route."
+        );
+        view["live"] = read()?;
+        polls += 1;
+    }
+    Ok(())
 }
 
 fn snapshot() -> Result<Value> {
@@ -198,6 +226,8 @@ pub struct Controller {
 impl Controller {
     pub fn run(&mut self, raw: &str) -> Result<Value> {
         let action: Request = serde_json::from_str(raw)?;
+        let mut changed_device = None;
+        let mut compare = None;
         match action {
             Request::Refresh => {}
             Request::Gpu { zluda } => gpu::switch(zluda)?,
@@ -210,17 +240,18 @@ impl Controller {
                 all,
             } => {
                 router(&assignment(&device, &preset, all)?)?;
+                changed_device = Some(device);
             }
             Request::Reset { device } => {
                 router(&["--clear-preset", &device])?;
+                changed_device = Some(device);
             }
             Request::Compare { bypass } => {
                 let view = routes()?;
                 let assigned = restore_preset(&view)?;
-                run(
-                    "pw-nap",
-                    &["--switch", if bypass { "bypass" } else { assigned }],
-                )?;
+                let target = if bypass { "bypass" } else { assigned };
+                run("pw-nap", &["--switch", target])?;
+                compare = Some(target.to_owned());
             }
             Request::Service { enabled } => {
                 run(
@@ -263,16 +294,50 @@ impl Controller {
                     .context("Analyze this output first.")?;
                 let id = preview.save(&config_home()?.join("nap/presets"))?;
                 router(&assignment(&device, &id, false)?)?;
+                changed_device = Some(device);
                 self.preview = None;
             }
         }
-        Ok(json!({"view":snapshot()?}))
+        let mut view = snapshot()?;
+        if let Some(device) = changed_device
+            && let Some(active) = view["active"].as_str().filter(|s| !s.is_empty())
+            && (device == active || (device.is_empty() && view["overrides"][active].is_null()))
+        {
+            compare = Some(restore_preset(&view)?.to_owned());
+        }
+        if let Some(target) = compare {
+            confirm(&mut view, &target, || {
+                thread::sleep(Duration::from_millis(30));
+                Ok(status(&run("pw-nap", &["--status"])?))
+            })?;
+        }
+        Ok(json!({"view":view}))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_preserves_preset_paths() {
+        let parsed = status("ok rate=48000 backend=zluda preset=/tmp/music path.json");
+        assert_eq!(parsed["preset"], "/tmp/music path.json");
+        assert_eq!(parsed["backend"], "zluda");
+    }
+
+    #[test]
+    fn queued_switch_is_not_confirmation() -> Result<()> {
+        let mut view = json!({"live":status("ok rate=48000 switching=1 preset=movie")});
+        let mut polls = 0;
+        confirm(&mut view, "movie", || {
+            polls += 1;
+            Ok(status("ok rate=48000 preset=movie"))
+        })?;
+        assert_eq!(polls, 1);
+        assert!(confirm(&mut view, "voice", || Ok(status("ok preset=movie"))).is_err());
+        Ok(())
+    }
 
     #[test]
     fn scope_is_explicit() -> Result<()> {

@@ -145,13 +145,18 @@ impl Service {
             0 => format!("{fixed}+{cycles}q"),
             n => (fixed + n * cycles).to_string(),
         };
+        let transition = if self.switches.switching() {
+            "switching=1 "
+        } else {
+            ""
+        };
         let backend = if nap_core::using_zluda() {
             "backend=zluda "
         } else {
             ""
         };
         format!(
-            "rate={} quantum={quantum} latency_frames={latency} frames={} underruns={} overruns={} {backend}preset={}",
+            "rate={} quantum={quantum} latency_frames={latency} frames={} underruns={} overruns={} {transition}{backend}preset={}",
             self.format.rate,
             stats.frames.load(Ordering::Relaxed),
             stats.underruns.load(Ordering::Relaxed),

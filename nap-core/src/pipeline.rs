@@ -176,7 +176,7 @@ impl Pipeline {
             shared_mem_bytes: 0,
         };
         // SAFETY: each measure warp owns seven state floats and a seven-float
-        // row following 23 controls. One 32-lane warp then updates the
+        // row following the shared controls. One 32-lane warp then updates the
         // correction in all 40 bands before the shape kernel. Edges partition
         // N/2+1 bins. Each shape thread has 6 coefficients and 3 state slots.
         // One 256-thread block previews the shaped bins before modifying

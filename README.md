@@ -62,12 +62,17 @@ existing service once to load the new binaries. A restart briefly interrupts aud
 
 ## Devices and presets
 
-**Preset scope** selects whose settings you are editing. Choose an output,
-pick a preset and click **Apply to device**. Music keeps playing on the
-current output. **Use default** removes that device's override. Select
-**All devices** to change the default. If overrides exist, **Set default**
-keeps them, while **Apply to all** asks before replacing them, including
-overrides for disconnected devices.
+Choose your current output under **Preset scope** and pick a preset.
+The change takes effect immediately. **Switching…** appears during the
+crossfade. **Active** means the engine has finished switching and NAP
+is the desktop's default output.
+
+* Choosing a preset for another device saves it for later. Click **Play
+  here** to switch playback to that device now.
+* **Use default** removes the selected device's override.
+* **All devices** changes the default. If any devices have their own
+  presets, choose **Default only** to keep those overrides or **Apply to
+  all** to replace them, including settings for disconnected devices.
 
 **Playback output** selects where the sound goes. Automatic follows the
 desktop output and newly connected accessories. It can fall back to the
@@ -75,6 +80,10 @@ laptop speakers when headphones disconnect. Pin one output to release NAP
 when it disconnects. The desktop can still play directly through another
 device. **Bypass** temporarily disables processing with the same delay.
 **Restore** loads the current output's assigned preset.
+
+If a player still sounds unchanged, check its output in the desktop
+volume mixer. A player pinned directly to hardware bypasses NAP.
+Select **NAP Output** for that player to hear preset changes.
 
 The [router](nap-router/src/service.rs) links **NAP Output** to one physical
 stereo output at a time. It recognizes Bluetooth stereo, built-in speakers,

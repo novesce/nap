@@ -30,6 +30,9 @@ ApplicationWindow {
     property var view: ({outputs:[],presets:[],selected:"auto",active:"",preset:"",overrides:{},live:{},backend:"CUDA"})
     property string action: ""
     property string scope: ""
+    // Keep following playback across a disconnect, unless the user explicitly
+    // selected All devices or is configuring another device.
+    property bool followPlayback: true
     property string staged: ""
     property string profile: ""
     property string response: ""
@@ -47,6 +50,11 @@ ApplicationWindow {
     readonly property string desired: staged || assigned
     readonly property var selected: view.presets.find(p => p.id === desired)
     readonly property bool online: !!hardware && !!view.live.preset
+    readonly property bool currentScope: !!scope && scope === view.active
+    readonly property bool onRoute: online && view.is_default !== false
+    readonly property bool applying: action === "assign" || action === "reset" || action === "accept" || action === "compare" || view.live.switching === "1"
+    readonly property bool liveSelection: onRoute && !applying && desired === view.live.preset
+    readonly property bool inScope: scope ? currentScope : !view.overrides[view.active]
     readonly property bool bypassed: view.live.preset === "bypass"
     readonly property var profiles: [
         {value:"headphones",label:"Headphones"}, {value:"earbuds",label:"Earbuds"},
@@ -75,8 +83,9 @@ ApplicationWindow {
         const basic = p.name.replace(/^NAP /,"")
         return p.id.startsWith("tuned-") ? basic + "  ·  " + id.slice(-4) : basic
     }
-    function choose(id) {
+    function choose(id, follow = false) {
         scope = id
+        followPlayback = follow || currentScope
         staged = ""
         profile = output && output.profile !== "unknown" ? output.profile : ""
         response = ""
@@ -86,8 +95,18 @@ ApplicationWindow {
     function assign(all) {
         request({action:"assign",device:scope,preset:desired,all:all})
     }
+    function selectPreset(index) {
+        if (index < 0 || index >= catalog.length || busy) return
+        staged = catalog[index].value
+        preview = null
+        if (!scope && overrideCount) replace.open()
+        else assign(false)
+    }
     function complete(result, previous) {
+        // A queued action will return a newer snapshot. Retain its target.
+        if (previous === "refresh" && (busy || replace.visible)) return
         if (result.error) {
+            if (previous === "assign") staged = ""
             failedRefresh = previous === "refresh"
             failure = true
             notice = result.error
@@ -98,8 +117,9 @@ ApplicationWindow {
             return
         }
         if (JSON.stringify(result.view) !== JSON.stringify(view)) view = result.view
-        if (!initialized || (scope && !output)) {
-            choose(view.active || "")
+        if (!initialized || previous === "route" || (scope && !output) ||
+                (followPlayback && !staged && !preview && view.active && scope !== view.active)) {
+            choose(view.active || "", true)
             initialized = true
         }
         if (previous === "refresh") {
@@ -111,8 +131,10 @@ ApplicationWindow {
             preview = null
         }
         failure = false
-        const messages = {assign:scope ? "Device preset saved" : "Default preset saved",
-            reset:"Using the default preset", route:"Playback selection saved",
+        const saved = inScope && liveSelection ? "Now using " + presetName(view.live.preset) :
+            scope ? "Saved for " + pretty(output) :
+            overrideCount ? "Default saved · device overrides kept" : "Default saved"
+        const messages = {assign:saved, reset:saved, route:"Playback selection saved",
             service:view.login ? "Login service enabled" : "Login service disabled",
             gpu:"GPU settings saved",accept:"Tuning saved for this device",compare:bypassed ? "Bypass enabled" : "Processing restored"}
         notice = messages[previous] || ""
@@ -121,7 +143,7 @@ ApplicationWindow {
     // The worker serializes requests. A click can queue behind a background refresh.
     property var pending: []
     function request(data) {
-        if (busy || (data.action === "refresh" && (action || presetBox.popup.visible || routeBox.popup.visible || typeBox.popup.visible || gpuBox.popup.visible))) return
+        if (busy || (data.action === "refresh" && (action || replace.visible || presetBox.popup.visible || routeBox.popup.visible || typeBox.popup.visible || gpuBox.popup.visible))) return
         pending.push(data.action)
         action = data.action
         if (busy) notice = ""
@@ -183,7 +205,8 @@ ApplicationWindow {
                 Layout.maximumWidth: 260
                 LabelText {
                     text: !win.online ? (view.running ? "Waiting for output" : "Service offline")
-                        : win.bypassed ? "Bypassed" : "Processing"
+                        : win.applying ? "Switching…" : !win.onRoute ? "Other default output" :
+                          win.bypassed ? "Bypassed" : "Processing"
                     font.weight: Font.DemiBold
                     color: win.online && !win.bypassed ? win.mint : "#e3e9ef"
                 }
@@ -406,7 +429,9 @@ ApplicationWindow {
                     }
                     LabelText {
                         text: !win.scope ? "Default for current and future outputs" :
-                            win.custom ? "This output has its own preset" : "Using the default preset"
+                            !win.currentScope ? "Changes are saved for this device" :
+                            !win.onRoute ? "Select this output to hear changes" :
+                            win.custom ? "Changes play immediately on this device" : "Using the default preset"
                         color: win.muted
                         font.pixelSize: 13
                         Layout.fillWidth: true
@@ -436,25 +461,35 @@ ApplicationWindow {
                             size: 19
                             model: win.catalog
                             currentIndex: win.catalog.findIndex(p => p.value === win.desired)
-                            displayText: currentIndex < 0 ? "Choose preset" : currentText
+                            displayText: win.selected ? win.presetName(win.desired) : "Choose preset"
                             enabled: !win.busy && win.initialized
-                            onActivated: i => {win.staged = win.catalog[i].value; win.preview = null}
+                            onActivated: i => {
+                                win.selectPreset(i)
+                                currentIndex = Qt.binding(() => win.catalog.findIndex(p => p.value === win.desired))
+                            }
+                        }
+                        LabelText {
+                            objectName: "presetState"
+                            visible: win.scope ? win.currentScope && win.onRoute : !win.overrideCount
+                            text: win.applying ? "Switching…" : !win.onRoute || !win.inScope ? "Saved" :
+                                  win.bypassed ? "Bypassed" : win.liveSelection ? "Active" : "Not active"
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                            color: win.liveSelection && !win.bypassed ? win.mint : win.muted
+                            Layout.leftMargin: 6
+                            Layout.rightMargin: 6
+                        }
+                        ActionButton {
+                            visible: !!win.scope && (!win.currentScope || !win.onRoute) && !!view.running
+                            text: "Play here"
+                            enabled: !win.busy
+                            onClicked: win.request({action:"route",device:win.scope})
                         }
                         ActionButton {
                             visible: !win.scope && win.overrideCount > 0
-                            text: "Set default"
+                            text: "Apply to all"
                             enabled: !!win.selected && !win.busy
-                            onClicked: win.assign(false)
-                        }
-                        ActionButton {
-                            primary: true
-                            text: win.scope ? "Apply to device" : "Apply to all"
-                            implicitHeight: 52
-                            enabled: !!win.selected && !win.busy
-                            onClicked: {
-                                if (!win.scope && win.overrideCount) replace.open()
-                                else win.assign(!win.scope)
-                            }
+                            onClicked: replace.open()
                         }
                     }
                     RowLayout {
@@ -605,11 +640,17 @@ ApplicationWindow {
         objectName: "replace"
         modal: true
         anchors.centerIn: parent
-        title: "Apply to all devices?"
-        standardButtons: Dialog.Cancel | Dialog.Apply
-        onApplied: {close(); win.assign(true)}
+        title: "Use " + win.presetName(win.desired) + "?"
+        standardButtons: Dialog.Cancel | Dialog.Save | Dialog.Apply
+        onOpened: {
+            standardButton(Dialog.Save).text = "Default only"
+            standardButton(Dialog.Apply).text = "Apply to all"
+        }
+        onAccepted: win.assign(false)
+        onApplied: { close(); win.assign(true) }
+        onRejected: win.staged = ""
         contentItem: LabelText {
-            text: "This will replace " + win.overrideCount + " device override(s), including disconnected outputs."
+            text: "Apply to all replaces " + win.overrideCount + " saved device preset(s), including disconnected outputs. Default only keeps those settings."
             wrapMode: Text.WordWrap
         }
         width: 430

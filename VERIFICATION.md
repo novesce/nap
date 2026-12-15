@@ -131,7 +131,26 @@ reported no underruns or overruns in that run. Results can change under load.
 The routing tests use simulated stereo outputs to check default changes,
 pinned streams, reconnections, idle switches and preset persistence.
 Qt tests use a simulated controller to click through the device and global
-scopes, playback selection, tuning and GPU dialogs.
+scopes, playback selection, tuning and GPU dialogs. They also check that
+cancelled or rejected changes restore the previous selection.
+
+### Live preset changes
+
+In a separate test, QtTest selected presets in the release application
+while a panned 1,200 Hz tone played continuously through the CUDA engine.
+The [router test](pw-nap/tests/router.inc.sh) captures the same sequence
+at a simulated stereo output. It compares the power of the difference
+between the channels with that of their sum over the final 200 ms.
+
+| Selection | Side/center power |
+|---|---:|
+| Apex Clarity Deep | −3.27 dB |
+| Apex Voice | −16.54 dB |
+| Apex Clarity Deep again | −3.27 dB |
+| Bypass | −9.54 dB |
+
+The matching Deep readings show that the switch back restored the original
+stereo balance. This test checks digital playback before Bluetooth encoding.
 
 ## NAP Apex
 

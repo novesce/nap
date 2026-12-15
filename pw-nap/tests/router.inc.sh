@@ -52,16 +52,17 @@ routed() {
     pw-link -l | awk '/^[^ ]/ {src=$1} $1=="|->" {print src,$2}' | sort > actual.links
     cmp -s expected.links actual.links || return 1
     "$exe" --status > status.log 2>&1 && grep -q " preset=$preset$" status.log || return 1
+    if grep -q ' switching=1 ' status.log; then return 1; fi
     "$router" --list-outputs > outputs.json &&
         jq -e --arg id "$id" --arg selection "$selection" --arg virtual "$virtual" '
-            .active == $id and .selected == $selection and
+            .active == $id and .selected == $selection and .is_default and
             any(.outputs[]; .id == $id) and all(.outputs[]; .id != $virtual)
         ' outputs.json > /dev/null
 }
 disconnected() {
     [[ $(pw-link -io) != *pw-gpudap* ]] &&
         "$router" --list-outputs | jq -e --arg id "$bt" '
-            .selected == $id and .active == "" and all(.outputs[]; .id != $id)
+            .selected == $id and .active == "" and (.is_default | not) and all(.outputs[]; .id != $id)
         ' > /dev/null
 }
 capture() {
@@ -114,12 +115,27 @@ await routed "$speaker" auto "$deep"
 wireless=$(add_sink "$bt.1")
 await routed "$bt.1" auto "$deep"
 capture "$bt.1" deep
+
+# Exercise the same per-device changes as the GUI without restarting the
+# player. Measure the samples arriving at the simulated Bluetooth output.
+"$router" --set-preset apex-voice --device "$bt"
+await routed "$bt.1" auto apex-voice
+jq -e --arg id "$bt" --arg deep "$deep" '
+    .preset == $deep and .overrides[$id] == "apex-voice"
+' outputs.json > /dev/null
+capture "$bt.1" voice
+"$router" --set-preset "$deep" --device "$bt"
+await routed "$bt.1" auto "$deep"
+capture "$bt.1" restored
 "$router" --set-preset bypass --device "$bt"
 await routed "$bt.1" auto bypass
 capture "$bt.1" bypass
 python - <<'PY'
 from array import array
-for mode in ('deep', 'bypass'):
+from math import log10
+
+levels = {}
+for mode in ('deep', 'voice', 'restored', 'bypass'):
     with open(mode + '.pcm', 'rb') as f:
         samples = array('f', f.read())
     assert len(samples) > 24000
@@ -129,6 +145,18 @@ for mode in ('deep', 'bypass'):
             assert abs(peak - dry) < 0.0001, (ch, peak)
         else:
             assert 0.01 < peak < 1 and abs(peak - dry) > 0.0001, (ch, peak)
+    # The last 200 ms contain 240 cycles of the same panned 1200 Hz tone.
+    # Side/center power distinguishes the two presets even at equal volume.
+    window = samples[-2 * 9600:]
+    left, right = window[::2], window[1::2]
+    center = sum((l + r)**2 for l, r in zip(left, right))
+    side = sum((l - r)**2 for l, r in zip(left, right))
+    assert min(center, side) > 0, (mode, center, side)
+    levels[mode] = 10 * log10(side / center)
+print('Live 1200 Hz side/center dB', {k: round(v, 2) for k, v in levels.items()})
+assert levels['deep'] > levels['bypass'] + 2, levels
+assert levels['voice'] < levels['bypass'] - 2, levels
+assert abs(levels['deep'] - levels['restored']) < 0.5, levels
 PY
 "$router" --set-preset apex
 await routed "$bt.1" auto bypass
