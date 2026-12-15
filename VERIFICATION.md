@@ -8,7 +8,51 @@ driver 620.85.02 · CUDA 13.5 · PipeWire 1.6.12 · Rust 1.100.1
 9.33 ms had dropouts.** Use the default for music. The reported delays
 exclude Bluetooth, DAC buffering and the acoustics of the headphones.
 
-## Standalone NAP build
+## NAP Apex
+
+Two 48 kHz tests mixed quiet center and stereo tones at 1,677 and 3,929 Hz
+with centered bass. Each test used 12 cases. The first varied the frequency
+and level of 300 ms bass bursts. The second swept the pitch of a synthetic
+kick down toward one of four notes with three different decay times.
+The table shows the biggest drop from the pre-hit level across the cases,
+measured in 40 ms windows every 10 ms. Smaller drops mean steadier tones.
+
+| Test | Music + Tactile Spatial | Apex | NAP `dap-music` |
+|---|---:|---:|---:|
+| Bass burst, center drop | 1.85 dB | 0.17 dB | 0.41 dB |
+| Bass burst, stereo drop | 2.14 dB | 0.18 dB | 0.42 dB |
+| Pitched kick, center drop | 1.63 dB | 0.63 dB | 0.63 dB |
+| Pitched kick, stereo drop | 1.52 dB | 0.48 dB | 0.24 dB |
+| Low-level 84 Hz gain | +7.46 dB | +7.46 dB | +0.54 dB |
+| Highest true peak on either test | −1.7 dBTP | −1.7 dBTP | −1.2 dBTP |
+
+Compared with the hybrid, the first 80 ms averaged 0.93 dB lower on bass
+bursts and 0.50 dB lower on pitched kicks. The largest individual losses
+were 1.68 and 1.04 dB respectively. Low-level bass gain stayed within
+0.01 dB at 44, 66, 84, 108 and 132 Hz. The embedded hybrid still rendered
+the original 20-second reference byte for byte.
+
+On the burst test, host time including CUDA averaged 0.138 ms per hop with
+a 0.312 ms 99th percentile. All 2,160 calls finished within the 10.67 ms
+hop budget. A separate 30-second private PipeWire test switched into Apex,
+bypass and Tactile Spatial Balanced. Both channels retained a 3,136-frame
+delay with zero xruns. The virtual sink test also switched into Apex.
+
+These tests cover digital NAP output with centered bass. Results can differ
+for off-center bass, other mixes and playback devices. No Samsung device
+output was measured. The [blind listening test](tests/listen/README.md)
+uses matched loudness to compare NAP presets on music.
+
+```bash
+python tests/verify_apex.py
+python tests/verify_apex.py --swept
+python tests/listen/build.py
+```
+
+The metrics and per-hit results are in `bench/apex-test/metrics.json` and
+`bench/apex-test/swept/metrics.json`.
+
+## Original standalone NAP build
 
 The release build used a fresh home directory with Swift Audio and EasyEffects
 unavailable, a local Cargo registry cache and networking disabled. The installed
@@ -52,7 +96,7 @@ NAP_TEST_SINK=1 NAP_QUANTUM=512 bash pw-nap/tests/pipewire.sh --no-build
 | `cargo fmt --check` | Passed |
 | `cargo clippy --all-targets -- -D warnings` | Passed without warnings |
 | `cargo build --release` | Both Linux binaries built |
-| `cargo test --release --locked` | 24 passed, 0 failed, 0 ignored |
+| `cargo test --release --locked` | 26 passed, 0 failed, 0 ignored |
 | Bypass, 48,037 frames including nonzero endpoints | −128.963 dB RMS error relative to input, target below −110 dB |
 | Host allocator instrumentation | 0 allocations, reallocations or frees over 64 steady hops and a separate live graph switch |
 | Inter-sample peak stress, ceiling −1 dBTP | −1.247 dBTP at both FFT sizes |
@@ -127,11 +171,11 @@ was also rendered with DAP Music, DAP Dynamic and Rich Spatial.
 
 ## Live PipeWire verification from the original engine build
 
-The [test script](pw-nap/tests/pipewire.sh) uses a separate software
-server and a fixed-seed stereo source. It captures the direct and processed
-branches together, verifies the four mono float32 DSP ports and SPA latency,
-and changes Balanced → DAP Music → bypass → Balanced. On both channels at
-seconds 1, 9, 16, 24 and 29, the cross-correlation peak matched the reported
+The original [test script](pw-nap/tests/pipewire.sh) used a separate software
+server and a fixed-seed stereo source. It captured the direct and processed
+branches together, verified the four mono float32 DSP ports and SPA latency,
+and switched from Balanced to DAP Music, bypass and back to Balanced.
+On both channels at seconds 1, 9, 16, 24 and 29, the cross-correlation peak matched the reported
 delay. Results below use the final worker implementation.
 
 | FFT / quantum | Frames | Delay | Worker underruns / overruns | Filter ERR in pw-top | Result |

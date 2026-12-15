@@ -70,6 +70,12 @@ pub struct NapParams {
     pub leveler: f32,
     /// Strength of the slow, stereo-linked Music target follower, 0 to 1.
     pub music_eq: f32,
+    /// How strongly the adaptive EQ discounts short-lived sounds, 0 to 1.
+    pub eq_persistence: f32,
+    /// Control predicted bass peaks before they reach the full-band limiter, 0 to 1.
+    pub bass_headroom: f32,
+    /// Lift quiet stereo detail under a stronger center in the same band, 0 to 1.
+    pub spatial_detail: f32,
     /// Default gain reduction time constant in milliseconds.
     pub attack_ms: f32,
     /// Default gain recovery time constant in milliseconds.
@@ -124,6 +130,9 @@ fn neutral() -> NapParams {
         sub_bass: 0.0,
         leveler: 0.0,
         music_eq: 0.0,
+        eq_persistence: 0.0,
+        bass_headroom: 0.0,
+        spatial_detail: 0.0,
         attack_ms: 10.0,
         release_ms: 150.0,
         compressor_threshold_db: -2.5,
@@ -147,7 +156,8 @@ fn neutral() -> NapParams {
 }
 
 const BALANCED: &str = include_str!("../../presets/tactile-spatial-balanced.json");
-const BUILTINS: [(&str, &str); 6] = [
+const BUILTINS: [(&str, &str); 7] = [
+    ("apex", include_str!("../../presets/apex.json")),
     ("tactile-spatial-balanced", BALANCED),
     (
         "samsung-music-tactile",
@@ -198,6 +208,9 @@ impl NapParams {
             ("sub_bass", self.sub_bass),
             ("leveler", self.leveler),
             ("music_eq", self.music_eq),
+            ("eq_persistence", self.eq_persistence),
+            ("bass_headroom", self.bass_headroom),
+            ("spatial_detail", self.spatial_detail),
             ("exciter", self.exciter),
             ("room", self.room),
             ("ir_mix", self.ir_mix),
@@ -899,6 +912,9 @@ mod tests {
         for value in [
             r#"{"width":3}"#,
             r#"{"widht":1}"#,
+            r#"{"bass_headroom":-0.01}"#,
+            r#"{"spatial_detail":1.01}"#,
+            r#"{"eq_persistence":2}"#,
             r#"{"ceiling_db":0}"#,
             r#"{"orientation":[0,0,0,0]}"#,
             r#"{"output":{"plugins_order":["convolver#2"]}}"#,

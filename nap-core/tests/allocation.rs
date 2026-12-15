@@ -24,7 +24,7 @@ fn steady_state_has_no_rust_heap_traffic() -> Result<()> {
     // Publishing can allocate, but warming up, fading and retiring a
     // replacement on the worker must not hit the host allocator either.
     let (mut live, mut control) = LiveEngine::pair(Box::new(engine))?;
-    control.enqueue(&serde_json::from_str(r#"{"bypass":true}"#)?)?;
+    control.enqueue(&NapParams::load("apex")?)?;
     let fade = Region::new(ALLOCATOR);
     for _ in 0..10 {
         live.process_hop(&input, &mut out)?;

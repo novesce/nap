@@ -177,6 +177,60 @@ fn width_leaves_center_anchored_and_folds_only_low_bass_to_mono() -> Result<()> 
 }
 
 #[test]
+fn spatial_detail_lifts_quiet_sides_without_moving_center_or_hard_pans() -> Result<()> {
+    let params = serde_json::from_str(r#"{"spatial_detail":1,"mono_bass_hz":0}"#)?;
+    let input: Vec<_> = (0..12 * FFT)
+        .map(|i| {
+            let mid = 0.1 * tone(i, 64);
+            let side = 0.024 * tone(i + 8, 64);
+            [mid + side + 0.08 * tone(i, 128), mid - side]
+        })
+        .collect();
+    let wet = render(&params, &input)?;
+    let steady = &wet[5 * FFT..11 * FFT];
+    assert!((amplitude(steady, 64, [0.5, 0.5]) - 0.1).abs() < 1e-4);
+    let gain = amplitude(steady, 64, [0.5, -0.5]) / 0.024;
+    assert!((1.20..1.24).contains(&gain), "side gain {gain}");
+    assert!((amplitude(steady, 128, [1., 0.]) - 0.08).abs() < 1e-4);
+    assert!(amplitude(steady, 128, [0., 1.]) < 1e-4);
+    Ok(())
+}
+
+#[test]
+fn persistent_eq_waits_for_sustained_content_before_balancing() -> Result<()> {
+    let mut params: NapParams = serde_json::from_str(r#"{"music_eq":1,"mono_bass_hz":0}"#)?;
+    // The same bright chord is heard first as a short hit and then held.
+    let input: Vec<_> = (0..36 * FFT)
+        .map(|i| {
+            if (FFT..12 * FFT).contains(&i) {
+                return [0.; 2];
+            }
+            let chord: f32 = [21, 32, 44, 68, 84, 116, 152, 220, 284, 360, 490]
+                .iter()
+                .map(|&bin| 0.025 * tone(i, bin))
+                .sum();
+            [chord; 2]
+        })
+        .collect();
+    let fast = render(&params, &input)?;
+    params.eq_persistence = 1.0;
+    let slow = render(&params, &input)?;
+    let level = |frames: &[Stereo]| amplitude(frames, 360, [0.5, 0.5]);
+    let original = level(&input[..FFT]);
+    let fast_change = (level(&fast[..FFT]) - original).abs();
+    let slow_change = (level(&slow[..FFT]) - original).abs();
+    assert!(
+        slow_change < fast_change * 0.5,
+        "{slow_change} vs {fast_change}"
+    );
+    let held = 30 * FFT..35 * FFT;
+    let settled = level(&slow[held.clone()]);
+    assert!((settled - original).abs() > 0.002);
+    assert!((settled - level(&fast[held])).abs() < 0.0005);
+    Ok(())
+}
+
+#[test]
 fn compressor_ranges_leave_inactive_frequencies_alone() -> Result<()> {
     let params = serde_json::from_str(
         r#"{"compressor_bands":[

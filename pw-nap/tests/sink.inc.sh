@@ -40,11 +40,11 @@ pacat --rate=48000 --channels=2 --format=float32le --playback --latency-msec=50 
 sleep 0.5
 pw-link -l > links.log
 [[ $(grep -c '|->' links.log) == 6 ]]
-for level in 100% 50% mute hybrid; do
+for level in 100% 50% mute apex; do
     if [[ $level == mute ]]; then
         pactl set-sink-mute pw-gpudap-sink 1
-    elif [[ $level == hybrid ]]; then
-        "$exe" --switch samsung-music-tactile
+    elif [[ $level == apex ]]; then
+        "$exe" --switch apex
         pactl set-sink-volume pw-gpudap-sink 100%
         pactl set-sink-mute pw-gpudap-sink 0
     else
@@ -63,17 +63,17 @@ for level, gain in [('100%', 1.0), ('50%', 0.125), ('mute', 0.0)]:
     for ch, value in enumerate([0.2, 0.1]):
         peak = max(map(abs, samples[ch::2]))
         assert abs(peak - gain * value) < 0.0001, (level, ch, peak)
-with open('hybrid.pcm', 'rb') as f:
+with open('apex.pcm', 'rb') as f:
     samples = array('f', f.read())
 assert len(samples) > 24000
 peak = max(map(abs, samples))
 assert 0.05 < peak < 0.9 and abs(peak - 0.2) > 0.0001, peak
 PY
 "$exe" --status | tee status.log
-grep -q 'underruns=0 overruns=0 preset=samsung-music-tactile' status.log
+grep -q 'underruns=0 overruns=0 preset=apex' status.log
 kill -TERM "$filter"
 wait "$filter"
 sleep 0.2
 [[ $(pactl get-default-sink) == TestHeadphones ]]
 [[ $(pactl list short sinks) != *pw-gpudap-sink* ]]
-echo "PASS stereo routing, sink volume and mute, live hybrid DSP, and cleanup"
+echo "PASS stereo routing, sink volume and mute, live apex DSP, and cleanup"

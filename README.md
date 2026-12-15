@@ -4,7 +4,7 @@ NAP is a standalone stereo audio processor for Linux and NVIDIA GPUs.
 Use **pw-nap** for live PipeWire playback or **nap-harness** to render
 WAV and FLAC files and compare the processed signal with the original.
 
-Both tools include six presets, a 40-band adaptive equalizer, sub-octave
+Both tools include seven presets, a 40-band adaptive equalizer, sub-octave
 synthesis, transient shaping, stereo convolution and a true-peak limiter.
 The Tactile Spatial impulse is built in. **You can build and run NAP without
 Swift Audio or EasyEffects.**
@@ -52,13 +52,15 @@ outputs to the device. It releases the filter when they disconnect. It
 leaves other physical outputs alone. Use a single automatic playback
 processor to avoid processing the same stream twice.
 
-Connection settings live in `~/.config/nap/headphones.conf`. Set
-`NAP_PRESET` to a preset ID from the table below and restart the service
-to change the startup preset. A live switch lasts until the next connection.
+Connection settings live in `~/.config/nap/headphones.conf`. To start with
+Apex on every connection, set `NAP_PRESET=apex` in that file, keep your
+device line and run `systemctl --user restart pw-nap.service`. A live switch
+lasts until the next connection or service restart.
 
 ```bash
 ~/.local/bin/pw-nap --switch tactile-spatial-balanced
 ~/.local/bin/pw-nap --switch samsung-music-tactile
+~/.local/bin/pw-nap --switch apex
 systemctl --user status pw-nap.service
 ```
 
@@ -78,12 +80,35 @@ volume before resuming. GPU counters cannot confirm Bluetooth delivery.
 
 | ID | Tuning |
 |---|---|
+| [`apex`](presets/apex.json) | Music + Tactile Spatial with steadier quiet parts during heavy bass and selective stereo lift. |
 | `samsung-music-tactile` | Music-inspired adaptive EQ, strong bass and the built-in spatial response. Headphone service default. |
 | `tactile-spatial-balanced` | Focused bass, transient shaping and lightweight stereo cues. Standalone CLI default. |
 | `dap-music` | Gentle bass shelf with modest stereo widening. |
 | `dap-dynamic` | Stronger leveling and attack, with a wider stereo image. |
 | `rich-spatial` | Wider stereo presentation and room reflections. |
 | `bypass` | Direct comparison at the same processing delay. |
+
+## NAP Apex
+
+Apex keeps the bass EQ, sub-octave synthesis and headphone response of
+Samsung Music + Tactile Spatial. It trades a little attack on loud kicks
+for less of a dip in quiet parts of the mix. Three optional CUDA controls
+accept values from 0 to 1 and default to zero in other presets.
+
+* `bass_headroom` estimates the centered bass peak after EQ and compression.
+  When that peak approaches the limiter ceiling, NAP reduces bass below
+  300 Hz first. The estimate reuses the existing analysis window and adds
+  no buffering. It turns off when FFT bin spacing exceeds 95 Hz.
+* `eq_persistence` gives sustained sounds more influence over the adaptive
+  Music EQ so a short percussion hit has less effect on the following notes.
+* `spatial_detail` lifts a quiet stereo difference when a stronger centered
+  part shares its frequency. The lift fades out at the low and high ends
+  and leaves the center signal alone.
+
+Try the [blind listening test](tests/listen/README.md) with the included
+groove or a clip of your own. Apex, the original hybrid and `dap-music` are
+all NAP presets. The [measurements](VERIFICATION.md#nap-apex) compare their
+digital output. A comparison to a phone requires a separate reference.
 
 ## Samsung Music + Tactile Spatial
 
@@ -168,6 +193,7 @@ target/release/pw-nap --switch rich-spatial
 target/release/pw-nap --switch bypass
 target/release/pw-nap --switch tactile-spatial-balanced
 target/release/pw-nap --switch samsung-music-tactile
+target/release/pw-nap --switch apex
 ```
 
 Resend `--switch /absolute/path.json` to reload edits. A mode 0600 Unix socket
@@ -273,7 +299,7 @@ respected. A preset can also reference WAV, IRS or SOFA files.
 The optional EasyEffects importer reads an exported output JSON directly.
 It maps supported controls to NAP's own processing stages. It never launches
 plugins. Conversion can retain an external impulse path, so keep that file if
-you use a custom convolver. The six built-in presets require no external IR.
+you use a custom convolver. The built-in presets require no external IR.
 
 ```bash
 mkdir -p ~/.config/nap/presets
@@ -291,6 +317,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --release --locked
 cargo test --release --locked
 python tests/verify_hybrid.py
+python tests/verify_apex.py
+python tests/verify_apex.py --swept
+python tests/listen/build.py
 NAP_TEST_SINK=1 NAP_QUANTUM=512 pw-nap/tests/pipewire.sh
 NAP_QUANTUM=512 pw-nap/tests/pipewire.sh
 ```

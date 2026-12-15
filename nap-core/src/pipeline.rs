@@ -85,7 +85,7 @@ impl Pipeline {
             params: s.clone_htod(&design::controls(p, h, rate, &edges))?,
             table: s.clone_htod(&table)?,
             edges: s.clone_htod(&edges)?,
-            bands: s.alloc_zeros(6 * design::BANDS)?,
+            bands: s.alloc_zeros(7 * design::BANDS)?,
             stats: s.alloc_zeros(3 * bins)?,
             history: s.alloc_zeros(n)?,
             time: s.alloc_zeros(n * 2)?,
@@ -96,7 +96,7 @@ impl Pipeline {
             stft: CudaFft::plan_1d(n as i32, CUFFT_R2C, 2, s.clone())?,
             istft: CudaFft::plan_1d(n as i32, CUFFT_C2R, 4, s.clone())?,
             block: s.alloc_zeros(4 * h)?,
-            state: s.alloc_zeros(9)?,
+            state: s.alloc_zeros(10)?,
             ir: s.clone_htod(&ir)?,
             past: s.alloc_zeros(parts as usize * 2 * (h + 1))?,
             freq: s.alloc_zeros(2 * (h + 1))?,
@@ -151,6 +151,7 @@ impl Pipeline {
         let measure = self.module.load_function("measure")?;
         let balance = self.module.load_function("music_balance")?;
         let shape = self.module.load_function("shape")?;
+        let protect = self.module.load_function("bass_headroom")?;
         // SAFETY: signatures match dsp.cu. The aligned CUDA input contains
         // 2H floats, history N pairs, time 2N floats and the window N floats.
         unsafe {
@@ -169,10 +170,12 @@ impl Pipeline {
             block_dim: (32, 1, 1),
             shared_mem_bytes: 0,
         };
-        // SAFETY: each measure warp owns six state floats and a seven-float
-        // row following 18 controls. One 32-lane warp then updates the
+        // SAFETY: each measure warp owns seven state floats and a seven-float
+        // row following 23 controls. One 32-lane warp then updates the
         // correction in all 40 bands before the shape kernel. Edges partition
         // N/2+1 bins. Each shape thread has 6 coefficients and 3 state slots.
+        // One 256-thread block previews the shaped bins before modifying
+        // them in place. Only its first thread writes state[9].
         // All pointers remain owned by this pipeline until graph teardown.
         unsafe {
             s.launch_builder(&measure)
@@ -198,6 +201,16 @@ impl Pipeline {
                 .arg(&self.params)
                 .arg(&n)
                 .launch(grid(n / 2 + 1))?;
+            s.launch_builder(&protect)
+                .arg(&mut self.shaped)
+                .arg(&mut self.state)
+                .arg(&self.params)
+                .arg(&n)
+                .launch(LaunchConfig {
+                    grid_dim: (1, 1, 1),
+                    block_dim: (256, 1, 1),
+                    shared_mem_bytes: 0,
+                })?;
         }
         Ok(())
     }

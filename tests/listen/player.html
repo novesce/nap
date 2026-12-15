@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NAP · Blind listening room</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111819;color:#f3f6f3;font:16px/1.5 system-ui,sans-serif}
+main{margin:auto;max-width:820px;padding:clamp(16px,5vw,44px)}
+header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header,.tag{font:bold 12px/1.4 ui-monospace,monospace;letter-spacing:.13em;text-transform:uppercase;color:#94e7c8}
+header{border-bottom:1px solid #334042;padding-bottom:18px}
+h1{font-size:clamp(32px,5vw,52px);letter-spacing:-.055em;line-height:1.06;margin:30px 0 14px}
+p{margin:0;color:#b9c7c7}
+section{margin:23px 0 17px;background:#1c282a;border:1px solid #354346;border-radius:20px;padding:clamp(14px,4vw,27px)}
+button,select{color:#e8efed;background:#273638;border:1px solid #486160;border-radius:10px;padding:11px 16px;font:600 15px system-ui,sans-serif;cursor:pointer;max-width:100%}
+button:hover,select:hover{border-color:#99cbbb}
+:focus-visible{outline:3px solid #f7c56d;outline-offset:4px}
+.choice{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:17px 0}
+.choice button{font-weight:700;border-radius:13px;padding:14px 4px}
+.choice strong{font-size:43px;line-height:1.23;display:block}
+.choice button[aria-pressed=true],#play{background:#97ebcb;color:#102622;border-color:#97ebcb}
+#play{min-width:100px}#play:hover,.choice button[aria-pressed=true]:hover{background:#baf6df}
+small,time,.muted,footer{font-size:13px;color:#b2c5c4}time{font:14px monospace}
+#track{position:relative;margin:24px 0 15px}
+svg{width:100%;display:block;height:76px}
+input{cursor:pointer;accent-color:#97ebcb;margin:0}
+#seek{position:absolute;inset:0;width:100%;height:100%;opacity:0}
+#track:focus-within{outline:2px solid #f7c56d}
+#vol{width:clamp(70px,16vw,130px);vertical-align:middle}
+#result{color:#f6d090;font-weight:600;text-align:center;white-space:pre-line}
+#result:not(:empty){padding:10px 0}
+#reveal{flex:1}.tip{color:#f3cd93}
+code{font-size:13px;color:#dfede8;word-break:break-all}
+details{margin:16px 0;color:#c5d5d4;font-size:14px}
+summary{cursor:pointer;font-weight:600}details p{margin-top:10px}
+footer{margin-top:20px;border-top:1px solid #334042;padding-top:16px}
+</style>
+<main>
+<header><span>NAP &nbsp; / &nbsp; Blind listening room</span><span id="level"></span></header>
+<h1>Which mix draws you in?</h1>
+<p>Switch between A and B during the loop. Follow one quiet part through a bass hit, then listen for where the melody sits.</p>
+<details open><summary class="tip">Before playing · avoid a second pass</summary>
+<p>Use a direct headphone output or run <code>~/.local/bin/pw-nap --switch bypass</code> if your device already uses NAP. Start at low volume. Afterward restore your usual preset, for example <code>~/.local/bin/pw-nap --switch apex</code>.</p></details>
+<section>
+<div class="row"><label class="tag" for="pair">Comparison</label><select id="pair"></select></div>
+<div id="track">
+<svg viewBox="0 0 660 80" preserveAspectRatio="none" aria-hidden="true">
+<defs><clipPath id="progress"><rect id="fill" height="80" width="0"></rect></clipPath></defs>
+<g fill="#61787a"><g id="bars"></g></g><use href="#bars" clip-path="url(#progress)" fill="#97ebcb"></use>
+</svg>
+<input aria-label="Position in loop" id="seek" type="range" min="0" step=".01" value="0">
+</div>
+<div class="row"><button id="play">Play</button><time id="time"></time><label class="muted">Volume &nbsp;<input id="vol" type="range" min="0" max="100" value="55"></label></div>
+<div class="choice"><button id="a" aria-pressed="true"><strong>A</strong>Selected</button><button id="b" aria-pressed="false"><strong>B</strong>Switch</button></div>
+<div class="row"><button id="reveal">Reveal presets</button><button id="shuffle">Shuffle again</button></div>
+<div id="result" aria-live="polite"></div>
+</section>
+<p class="muted">Both versions start on the same sample. The player matches loudness within 0.1 LU and randomizes the labels for every round. Press A or B to switch and Space to play or pause.</p>
+<footer><span>NAP stereo renders only · No Samsung device recording</span><span>Offline · 48 kHz source</span></footer>
+</main>
+<script>
+const db=/*INSERT*/;
+const el=id=>document.getElementById(id);
+const duration=db.frames/48000;
+el("level").textContent=db.target.toFixed(1)+" LUFS";
+el("seek").max=duration;
+for(const i of [1,2])el("pair").add(new Option(db.labels[0]+" vs "+db.labels[i],i));
+const peak=Math.max(...db.waveform);
+el("bars").innerHTML=db.waveform.map((p,i)=>{
+  const h=Math.max(2,76*Math.sqrt(p/peak));
+  return '<rect x="'+(i*5)+'" y="'+(40-h/2)+'" width="3" height="'+h+'" rx="1.5"/>';
+}).join("");
+let ctx,master,buffers=[],sources=[],gains=[],playing=false,offset=0,start=0,current=0,order,drag=false;
+function buffer(i){
+  if(!buffers[i]){
+    const raw=atob(db.audio[i]), frames=raw.length/4, b=ctx.createBuffer(2,frames,48000);
+    for(let k=0;k<2;k++){
+      const out=b.getChannelData(k);
+      for(let f=0;f<frames;f++){
+        const j=4*f+2*k, v=raw.charCodeAt(j)+256*raw.charCodeAt(j+1);
+        out[f]=(v>=32768?v-65536:v)/32768;
+      }
+    }
+    buffers[i]=b;
+  }
+  return buffers[i];
+}
+function select(n){
+  current=n;
+  for(const [i,id] of ["a","b"].entries()){
+    el(id).setAttribute("aria-pressed",i===n);
+    el(id).lastChild.textContent=i===n?"Selected":"Switch";
+    if(gains[i])gains[i].gain.setTargetAtTime(i===n?1:0,ctx.currentTime,.004);
+  }
+}
+function position(){return playing?(offset+Math.max(0,ctx.currentTime-start))%duration:offset}
+function stop(){
+  if(!playing)return;
+  offset=position();
+  for(const s of sources)s.stop();
+  sources=[]; gains=[]; playing=false; el("play").textContent="Play";
+}
+function begin(){
+  const pair=order.map(buffer);
+  start=ctx.currentTime+.03;
+  for(const [i,b] of pair.entries()){
+    const source=ctx.createBufferSource(), gain=ctx.createGain();
+    source.buffer=b; source.loop=true; gain.gain.value=i===current?1:0;
+    source.connect(gain).connect(master); source.start(start,offset);
+    sources.push(source); gains.push(gain);
+  }
+  playing=true;el("play").textContent="Pause";
+}
+function round(){
+  stop();offset=0;select(0);
+  order=[0,+el("pair").value];
+  if(crypto.getRandomValues(new Uint8Array(1))[0]&1)order.reverse();
+  el("result").textContent="";
+}
+el("pair").onchange=round;el("shuffle").onclick=round;
+el("a").onclick=()=>select(0);el("b").onclick=()=>select(1);
+el("reveal").onclick=()=>el("result").textContent=order.map((idx,i)=>"AB"[i]+"   ·   "+db.labels[idx]).join("\n");
+el("play").onclick=async()=>{
+  try{
+    if(playing){stop();return}
+    if(!ctx){ctx=new AudioContext();master=ctx.createGain();master.connect(ctx.destination)}
+    await ctx.resume();master.gain.value=el("vol").value/100;
+    if(!playing)begin();
+  }catch(e){stop();el("result").textContent="Open this file in a browser with Web Audio enabled. "+e.message}
+};
+el("vol").oninput=e=>{if(master)master.gain.setTargetAtTime(e.target.value/100,ctx.currentTime,.01)};
+el("seek").oninput=e=>{
+  if(playing){stop();drag=true}
+  offset=+e.target.value%duration;
+};
+el("seek").onchange=()=>{if(drag){drag=false;begin()}};
+document.onkeydown=e=>{
+  if(e.ctrlKey||e.altKey||e.metaKey||e.repeat||e.target.tagName==="SELECT")return;
+  if(e.code==="Space"){e.preventDefault();el("play").click()}
+  if(e.code==="KeyA")select(0);if(e.code==="KeyB")select(1);
+};
+function paint(){
+  const pos=position();
+  el("fill").setAttribute("width",660*pos/duration);
+  el("seek").value=pos;
+  el("time").textContent=pos.toFixed(1)+" / "+duration.toFixed(1)+" s";
+  requestAnimationFrame(paint);
+}
+round();paint();
+</script>
+</html>

@@ -96,7 +96,7 @@ jq -e --argjson cycles "$CYCLES" --argjson fixed "$((FFT + 64))" \
 pw-top -b -n 32 > top.log &
 monitor=$!
 "$exe" --status | tee status.log
-for preset in dap-music bypass tactile-spatial-balanced; do
+for preset in apex bypass tactile-spatial-balanced; do
     sleep 7
     "$exe" --switch "$preset" | tee -a status.log
     "$exe" --status | tee -a status.log

@@ -7,10 +7,11 @@
 enum control {
 	RATE, BYPASS, INPUT, OUTPUT, WIDTH, MONO, TRANSIENT, SHARP,
 	SUB, LEVEL, EXCITE, PRESENCE, CAP, RECOVER, TRACK,
-	MUSIC_EQ, MUSIC_TRACK, MUSIC_SLEW, DYNAMICS,
+	MUSIC_EQ, MUSIC_TRACK, MUSIC_SLEW, BASS_RESERVE, BASS_RELEASE, DETAIL,
+	EQ_PERSISTENCE, ACTIVITY_TRACK, DYNAMICS,
 };
 
-enum { BAND_STATE = 6, BAND_CONTROLS = 7 };
+enum { BAND_STATE = 7, BAND_CONTROLS = 7 };
 
 static __device__ float unit(float x)
 {
@@ -95,6 +96,8 @@ extern "C" __global__ void measure(const float2 *spec, float *bands,
 	s[3] = unit((db + 45.f) / 26.f);
 	if (p[MUSIC_EQ] > 0.f)
 		s[4] += (rms * rms - s[4]) * p[MUSIC_TRACK];
+	if (p[EQ_PERSISTENCE] > 0.f)
+		s[6] += (smooth((db + 65.f) / 18.f) - s[6]) * p[ACTIVITY_TRACK];
 }
 
 /* A single warp estimates the track's spectral balance. Weight by activity,
@@ -116,6 +119,11 @@ extern "C" __global__ void music_balance(float *bands, const float *p)
 		weight[j] = smooth((db + 68.f) / 22.f) *
 			    smooth((hz - 200.f) / 170.f) *
 			    smooth((20000.f - hz) / 4000.f);
+		/* A short, bright percussion hit can dominate the slow energy
+		 * average long after it ends. Require activity over time before
+		 * allowing a new band to move the spectral reference. */
+		float active = smooth((bands[BAND_STATE * b + 6] - 0.25f) / 0.38f);
+		weight[j] *= 1.f - p[EQ_PERSISTENCE] * (1.f - active);
 		diff[j] = row[6] - db;
 		total += weight[j];
 		sum += weight[j] * diff[j];
@@ -156,7 +164,21 @@ static __device__ float width(float2 l, float2 r, float *s, float hz,
 		smooth((hz - p[MONO] - spacing) / p[MONO]) : 1.f;
 	float safe = (1.f - center) * unit(1.f + coherence);
 
-	return locked * (1.f + (p[WIDTH] - 1.f) * safe);
+	float factor = 1.f + (p[WIDTH] - 1.f) * safe;
+	if (p[DETAIL] > 0.f) {
+		/* Estimate the side share from smoothed L/R power and covariance.
+		 * Only help an audible side component masked by a stronger center.
+		 * Leave mono, hard-panned and anti-phase content alone. */
+		float sum = s[0] + s[1];
+		float share = 0.5f - s[2] / (sum + 1.e-18f);
+		float mask = smooth((share - 0.001f) / 0.015f) *
+			     smooth((0.42f - share) / 0.25f);
+		float range = smooth((hz - 280.f) / 450.f) *
+			      smooth((9700.f - hz) / 3100.f);
+		factor += 0.23f * p[DETAIL] * mask * range *
+			  smooth(sum * spacing * spacing / (p[RATE] * p[RATE] * 1.e-6f));
+	}
+	return locked * factor;
 }
 
 static __device__ float gain_at(float hz, const float *row,
@@ -219,6 +241,62 @@ extern "C" __global__ void shape(const float2 *src, float2 *out,
 
 	out[i + 2 * bins] = mul(l, band);
 	out[i + 3 * bins] = mul(r, band);
+}
+
+/* Reconstruct the post-EQ mono bass waveform over the middle half of
+ * the existing analysis window. Keeping complex phase lets two bass
+ * notes reinforce or cancel. A square-root Hann taper de-emphasizes
+ * the edges, where neighboring frames contribute most of the signal.
+ * No extra audio buffering or FFT plan is needed. */
+extern "C" __global__ void bass_headroom(float2 *spec, float *state,
+					const float *p, unsigned n)
+{
+	float spacing = p[RATE] / n;
+	if (p[BYPASS] || p[BASS_RESERVE] <= 0.f || spacing > 95.f)
+		return;
+	unsigned i = threadIdx.x, bins = n / 2 + 1;
+	unsigned count = min(bins, (unsigned)ceilf(300.f / spacing));
+	float phase = TAU * (0.25f + (i + 0.5f) / 512.f);
+	float sn, cs;
+	__sincosf(phase, &sn, &cs);
+	float2 step = make_float2(cs, sn), z = step;
+	float v = 0.5f * (spec[0].x + spec[bins].x);
+	for (unsigned k = 1; k < count; ++k) {
+		float2 x = add(spec[k], spec[bins + k]);
+		float w = smooth((300.f - k * spacing) / 140.f);
+		v += (x.x * z.x - x.y * z.y) * w;
+		z = cmul(z, step);
+	}
+	float peak = fabsf(v) * rsqrtf(0.5f * (1.f - cs)) / n;
+	__shared__ float maxima[8];
+	for (int stride = 16; stride; stride >>= 1)
+		peak = fmaxf(peak, __shfl_xor_sync(0xffffffff, peak, stride));
+	if ((i & 31) == 0)
+		maxima[i >> 5] = peak;
+	__syncthreads();
+
+	__shared__ float cut;
+	if (i == 0) {
+		for (int j = 1; j < 8; ++j)
+			peak = fmaxf(peak, maxima[j]);
+		/* Leave room for the octave divider and the rest of the mix.
+		 * A 2 dB knee and overlap-add smooth the attack. Cap cuts at 6 dB. */
+		float ratio = peak * p[OUTPUT] / (0.90f * p[CAP]);
+		float db = 20.f * log10f(fmaxf(ratio, 1.e-8f));
+		float knee = fmaxf(db + 1.f, 0.f);
+		float goal = fminf(6.f, db > 1.f ? db : 0.25f * knee * knee);
+		float held = state[9];
+		held = fmaxf(goal, held + p[BASS_RELEASE] * (goal - held));
+		state[9] = held;
+		cut = p[BASS_RESERVE] * held;
+	}
+	__syncthreads();
+	if (i < count) {
+		float w = smooth((300.f - i * spacing) / 140.f);
+		float gain = exp2f(-cut * w / 6.0206f);
+		for (unsigned c = 0; c < 4; ++c)
+			spec[i + c * bins] = mul(spec[i + c * bins], gain);
+	}
 }
 
 static __device__ float excite(const float *x, unsigned i, unsigned n)
