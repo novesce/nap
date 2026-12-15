@@ -1,0 +1,31 @@
+{
+  "name": "NAP Voice",
+  "width": 1.0,
+  "mono_bass_hz": 74,
+  "transient": 0.08,
+  "sharpness": 0.13,
+  "leveler": 0.59,
+  "dialogue": 0.92,
+  "attack_ms": 9,
+  "release_ms": 210,
+  "presence_db": 0.22,
+  "ceiling_db": -1.5,
+  "limiter_release_ms": 50,
+  "bass_headroom": 0.85,
+  "eq": [
+    {"channel": "both", "kind": "high_pass", "hz": 34, "gain_db": 0, "q": 0.78},
+    {"channel": "both", "kind": "low_shelf", "hz": 250, "gain_db": 3.65, "q": 0.73},
+    {"channel": "both", "kind": "bell", "hz": 355, "gain_db": 0.55, "q": 0.92},
+    {"channel": "mid", "kind": "bell", "hz": 740, "gain_db": -1.65, "q": 1.05},
+    {"channel": "mid", "kind": "bell", "hz": 1760, "gain_db": 1.35, "q": 1.5},
+    {"channel": "side", "kind": "bell", "hz": 880, "gain_db": 2.25, "q": 0.58},
+    {"channel": "side", "kind": "high_shelf", "hz": 4500, "gain_db": -5.3, "q": 0.74},
+    {"channel": "both", "kind": "bell", "hz": 7400, "gain_db": -0.55, "q": 1.56},
+    {"channel": "both", "kind": "high_shelf", "hz": 4050, "gain_db": 6.7, "q": 0.955}
+  ],
+  "compressor_bands": [
+    {"start_hz": 0, "end_hz": 160, "threshold_db": -16, "ratio": 2.7, "attack_ms": 5, "release_ms": 150, "makeup_db": 0},
+    {"start_hz": 160, "end_hz": 4600, "threshold_db": -25.5, "ratio": 1.36, "attack_ms": 11, "release_ms": 185, "makeup_db": 0.45},
+    {"start_hz": 4600, "end_hz": 9700, "threshold_db": -29, "ratio": 1.6, "attack_ms": 4, "release_ms": 90, "makeup_db": 0}
+  ]
+}

@@ -527,6 +527,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "cudarc",
  "ebur128",
  "hound",
  "nap-core",

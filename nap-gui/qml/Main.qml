@@ -53,6 +53,12 @@ ApplicationWindow {
         {value:"laptop",label:"Laptop speakers"}, {value:"speakers",label:"Speakers"}
     ]
     readonly property var devices: [{id:"",name:"All devices",profile:"all"}].concat(view.outputs)
+    readonly property var unavailable: view.unavailable || []
+    readonly property var blockedPin: unavailable.find(o => o.id === view.selected)
+    function blockedReason(o) {
+        const reason = o.reason === "call-mode" ? "Call mode" : "Stereo required"
+        return reason + (o.codec ? " (" + o.codec + ")" : "")
+    }
     readonly property var playback: [{label:"Automatic",value:"auto"}].concat(
         view.outputs.map(o => ({label:pretty(o),value:o.id})))
     readonly property var catalog: view.presets.map(p => ({label:presetName(p.id),value:p.id}))
@@ -219,6 +225,52 @@ ApplicationWindow {
                     spacing: 6
                     model: win.devices
                     ScrollIndicator.vertical: ScrollIndicator {}
+                    footer: Column {
+                        width: deviceList.width
+                        spacing: 6
+                        Repeater {
+                            model: win.unavailable
+                            delegate: Rectangle {
+                                id: blocked
+                                required property var modelData
+                                width: deviceList.width
+                                height: explanation.implicitHeight + 22
+                                radius: 10
+                                color: "#302a24"
+                                border.color: "#604932"
+                                Column {
+                                    id: explanation
+                                    x: 12; y: 11
+                                    width: parent.width - 24
+                                    spacing: 5
+                                    LabelText {
+                                        objectName: "unavailableName"
+                                        width: parent.width
+                                        text: blocked.modelData.name
+                                        font.weight: Font.DemiBold
+                                    }
+                                    LabelText {
+                                        objectName: "unavailableReason"
+                                        width: parent.width
+                                        text: "Unavailable · " + win.blockedReason(blocked.modelData)
+                                        font.pixelSize: 12
+                                        color: "#ffd289"
+                                        wrapMode: Text.WordWrap
+                                    }
+                                    LabelText {
+                                        objectName: "unavailableHelp"
+                                        width: parent.width
+                                        font.pixelSize: 12
+                                        color: "#dbcec1"
+                                        wrapMode: Text.WordWrap
+                                        text: (blocked.modelData.reason === "call-mode"
+                                            ? "Use a different mic or close apps using the headset mic. " : "")
+                                            + "Select Stereo (A2DP) in Sound settings."
+                                    }
+                                }
+                            }
+                        }
+                    }
                     delegate: AbstractButton {
                         id: device
                         required property var modelData
@@ -285,7 +337,8 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         model: win.playback
                         currentIndex: win.playback.findIndex(o => o.value === view.selected)
-                        displayText: currentIndex < 0 ? "Pinned device offline" : currentText
+                        displayText: currentIndex >= 0 ? currentText :
+                            win.blockedPin ? win.blockedReason(win.blockedPin) : "Pinned device offline"
                         enabled: !win.busy
                         onActivated: i => {
                             currentIndex = Qt.binding(() => win.playback.findIndex(o => o.value === view.selected))
@@ -428,7 +481,10 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         spacing: 4
                         Repeater {
-                            model: ["Sub-bass","Stereo width","Music EQ","Peak ceiling"]
+                            model: ["Sub-bass", "Stereo width",
+                                    win.selected && win.selected.dialogue > 0 ? "Dialogue" :
+                                    win.selected && win.selected.clarity > 0 ? "Clarity" : "Music EQ",
+                                    "Peak ceiling"]
                             delegate: ColumnLayout {
                                 required property int index
                                 required property string modelData
@@ -441,7 +497,7 @@ ApplicationWindow {
                                     text: !win.selected ? "—" : [
                                         Math.round(win.selected.sub_bass*100)+"%",
                                         win.selected.width.toFixed(2)+"×",
-                                        Math.round(win.selected.music_eq*100)+"%",
+                                        Math.round((win.selected.dialogue || win.selected.clarity || win.selected.music_eq)*100)+"%",
                                         win.selected.ceiling_db.toFixed(1)+" dBTP"
                                     ][index]
                                 }

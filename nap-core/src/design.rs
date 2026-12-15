@@ -174,6 +174,8 @@ pub(crate) fn controls(p: &NapParams, hop: usize, rate: u32, edges: &[u32]) -> V
         p.spatial_detail,
         p.eq_persistence,
         follow(105.),
+        p.dialogue,
+        p.clarity,
     ];
     for pair in edges.windows(2) {
         let hz = (pair[0] + pair[1] - 1) as f32 * fs / (8 * hop) as f32;

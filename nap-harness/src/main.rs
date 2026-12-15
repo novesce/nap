@@ -1,7 +1,9 @@
 //! Offline GPU rendering and measurements. File I/O and metrics never run in the timed loop.
 
 mod audio;
+mod comparison;
 mod metrics;
+mod probe;
 mod render;
 
 use std::path::{Path, PathBuf};
@@ -14,7 +16,7 @@ use nap_core::NapParams;
 #[command(
     about = "NAP — Novesce Audio Processor. Render stereo WAV or FLAC audio and compare dry and wet signals."
 )]
-#[command(group(ArgGroup::new("source").required(true).args(["input", "generate", "convert_ee"])))]
+#[command(group(ArgGroup::new("source").required(true).args(["input", "generate", "generate_probe", "convert_ee"])))]
 struct Args {
     /// Stereo WAV or FLAC file, decoded at its original sample rate.
     input: Option<PathBuf>,
@@ -24,20 +26,36 @@ struct Args {
     output: PathBuf,
 
     /// Native or EasyEffects preset name or JSON path.
-    #[arg(long, default_value = "tactile-spatial-balanced", conflicts_with_all = ["generate","convert_ee"])]
+    #[arg(long, default_value = "tactile-spatial-balanced", conflicts_with_all = ["generate","generate_probe","convert_ee"])]
     preset: String,
 
     /// FFT length in frames. Each hop spans one quarter of this length.
-    #[arg(long, default_value_t = 2048, conflicts_with_all = ["generate","convert_ee"])]
+    #[arg(long, default_value_t = 2048, conflicts_with_all = ["generate","generate_probe","convert_ee"])]
     fft_size: usize,
 
     /// Print a CSV row for each measured hop after the summary, including flush hops.
-    #[arg(long, conflicts_with_all = ["generate","convert_ee"])]
+    #[arg(long, conflicts_with_all = ["generate","generate_probe","convert_ee"])]
     per_hop: bool,
 
     /// Generate a repeatable 30-second, 48 kHz stereo test signal.
     #[arg(long)]
     generate: bool,
+
+    /// Generate a 24-second music and bass masking test for use with --probe.
+    #[arg(long)]
+    generate_probe: bool,
+
+    /// Compare against aligned stereo WAV/FLAC of the same material at the same rate.
+    #[arg(long, requires = "input", value_name = "PATH")]
+    reference: Option<PathBuf>,
+
+    /// Score the music and bass stress sections of a --generate-probe comparison separately.
+    #[arg(long, requires = "reference")]
+    probe: bool,
+
+    /// Print only the reference comparison as JSON. The WAV render remains at its actual level.
+    #[arg(long, requires = "reference", conflicts_with = "per_hop")]
+    json: bool,
 
     /// Convert an EasyEffects output preset to native JSON without opening CUDA.
     #[arg(long, value_name = "PATH")]
@@ -63,16 +81,26 @@ fn main() -> Result<()> {
         .input
         .as_deref()
         .or_else(|| args.convert_ee.as_deref().map(Path::new));
-    if let Some(path) = source
-        && args.output.exists()
+    let preset = Path::new(&args.preset);
+    for path in [
+        source,
+        args.reference.as_deref(),
+        preset.is_file().then_some(preset),
+    ]
+    .into_iter()
+    .flatten()
     {
         ensure!(
-            path.canonicalize()? != args.output.canonicalize()?,
+            !args.output.exists() || path.canonicalize()? != args.output.canonicalize()?,
             "input and output must be different files"
         );
     }
     if let Some(path) = args.convert_ee {
         return convert(&path, &args.output).with_context(|| format!("converting {path}"));
+    }
+    if args.generate_probe {
+        let test = probe::generate();
+        return audio::write_wav(&args.output, test.rate, &test.frames);
     }
     if args.generate {
         let test = audio::signal(48_000 * 30);
@@ -84,9 +112,24 @@ fn main() -> Result<()> {
     let dry = audio::read(&path).with_context(|| format!("reading {}", path.display()))?;
     let params = NapParams::load(&args.preset)?;
     let wet = render::process(&dry, &params, args.fft_size)?;
-    println!("Preset: {}", params.name);
-    wet.report(dry.rate, args.fft_size);
-    metrics::report(&dry.frames, &wet.frames, dry.rate)?;
+    if !args.json {
+        println!("Preset: {}", params.name);
+        wet.report(dry.rate, args.fft_size);
+        metrics::report(&dry.frames, &wet.frames, dry.rate)?;
+    }
+    if let Some(path) = args.reference {
+        let reference =
+            audio::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        comparison::report(
+            &dry,
+            &wet.frames,
+            &reference,
+            &params.name,
+            args.probe,
+            args.json,
+            args.fft_size,
+        )?;
+    }
     if args.per_hop {
         wet.print_hops(dry.rate, args.fft_size)?;
     }

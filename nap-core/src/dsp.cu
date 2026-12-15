@@ -8,7 +8,7 @@ enum control {
 	RATE, BYPASS, INPUT, OUTPUT, WIDTH, MONO, TRANSIENT, SHARP,
 	SUB, LEVEL, EXCITE, PRESENCE, CAP, RECOVER, TRACK,
 	MUSIC_EQ, MUSIC_TRACK, MUSIC_SLEW, BASS_RESERVE, BASS_RELEASE, DETAIL,
-	EQ_PERSISTENCE, ACTIVITY_TRACK, DYNAMICS,
+	EQ_PERSISTENCE, ACTIVITY_TRACK, DIALOGUE, CLARITY, DYNAMICS,
 };
 
 enum { BAND_STATE = 7, BAND_CONTROLS = 7 };
@@ -94,7 +94,7 @@ extern "C" __global__ void measure(const float2 *spec, float *bands,
 	s[1] += (gain - s[1]) * (gain < s[1] ? row[2] : row[3]);
 	s[2] = onset;
 	s[3] = unit((db + 45.f) / 26.f);
-	if (p[MUSIC_EQ] > 0.f)
+	if (p[MUSIC_EQ] > 0.f || p[CLARITY] > 0.f)
 		s[4] += (rms * rms - s[4]) * p[MUSIC_TRACK];
 	if (p[EQ_PERSISTENCE] > 0.f)
 		s[6] += (smooth((db + 65.f) / 18.f) - s[6]) * p[ACTIVITY_TRACK];
@@ -105,16 +105,18 @@ extern "C" __global__ void measure(const float2 *spec, float *bands,
  * The bass compressor and sub synthesis retain their own contour. */
 extern "C" __global__ void music_balance(float *bands, const float *p)
 {
-	if (p[MUSIC_EQ] == 0.f)
+	if (p[MUSIC_EQ] == 0.f && p[CLARITY] == 0.f)
 		return;
 	float diff[2] = {}, weight[2] = {};
-	float total = 0.f, sum = 0.f;
+	float total = 0.f, sum = 0.f, energy = 0.f;
 	for (int j = 0; j < 2; ++j) {
 		int b = threadIdx.x + 32 * j;
 		if (b >= BANDS)
 			continue;
 		const float *row = p + DYNAMICS + BAND_CONTROLS * b;
-		float db = 10.f * log10f(bands[BAND_STATE * b + 4] + 1.e-14f);
+		float slow = bands[BAND_STATE * b + 4];
+		energy += slow * smooth((row[5] - 210.f) / 150.f);
+		float db = 10.f * log10f(slow + 1.e-14f);
 		float hz = row[5];
 		weight[j] = smooth((db + 68.f) / 22.f) *
 			    smooth((hz - 200.f) / 170.f) *
@@ -131,9 +133,14 @@ extern "C" __global__ void music_balance(float *bands, const float *p)
 	for (int stride = 16; stride; stride >>= 1) {
 		sum += __shfl_xor_sync(0xffffffff, sum, stride);
 		total += __shfl_xor_sync(0xffffffff, total, stride);
+		energy += __shfl_xor_sync(0xffffffff, energy, stride);
 	}
 	float mean = sum / fmaxf(0.001f, total);
 	float strength = p[MUSIC_EQ] * smooth((total - 2.f) / 5.f);
+	/* Measure the sustained mid/treble spectrum before EQ. A kick alone
+	 * must not duck the vocals. Back off on already forward mixes. */
+	float hot = smooth((10.f * log10f(energy + 1.e-14f) + 39.f) / 15.f);
+	float lift = p[CLARITY] * (7.6f - 2.5f * hot);
 	for (int j = 0; j < 2; ++j) {
 		int b = threadIdx.x + 32 * j;
 		if (b >= BANDS)
@@ -141,6 +148,12 @@ extern "C" __global__ void music_balance(float *bands, const float *p)
 		float *correction = bands + BAND_STATE * b + 5;
 		float error = fmaxf(-8.f, fminf(8.f, diff[j] - mean));
 		float goal = strength * error * weight[j];
+		float hz = p[DYNAMICS + BAND_CONTROLS * b + 5];
+		float upper = smooth((hz - 2000.f) / 3700.f);
+		float air = smooth((hz - 900.f) / 1800.f) *
+			    smooth((15000.f - hz) / 4500.f);
+		goal += lift * smooth((hz - 165.f) / 230.f) * (1.f - 0.52f * upper)
+			+ 2.5f * p[CLARITY] * (1.f - hot) * air;
 		*correction += (goal - *correction) * p[MUSIC_SLEW];
 	}
 }
@@ -178,7 +191,32 @@ static __device__ float width(float2 l, float2 r, float *s, float hz,
 		factor += 0.23f * p[DETAIL] * mask * range *
 			  smooth(sum * spacing * spacing / (p[RATE] * p[RATE] * 1.e-6f));
 	}
+	if (p[CLARITY] > 0.f) {
+		/* Expand existing midrange differences. Taper on negative
+		 * correlation and leave a mono center and low bass intact. */
+		float range = smooth((hz - 150.f) / 185.f) *
+			      (1.f - 0.31f * smooth((hz - 950.f) / 1300.f));
+		float lift = 4.6f * p[CLARITY] * range * smooth(1.f + coherence);
+		factor *= exp2f(lift / 6.0206f);
+	}
 	return locked * factor;
+}
+
+/* Speech-band center focus, not source separation. Reuse the smoothed
+ * L/R power and covariance from width(). The cross term normalized by
+ * total energy falls off for diffuse, panned and out-of-phase signals.
+ * Fade at the noise floor and on loud bands, and exclude deep bass and
+ * sibilance. All gains act on the existing mid/side components only. */
+static __device__ float dialogue_mask(float hz, const float *stats,
+				     const float *band)
+{
+	float center = 2.f * stats[2] / (stats[0] + stats[1] + 1.e-18f);
+	float focus = smooth((center - 0.2f) / 0.6f);
+	float range = smooth((hz - 180.f) / 270.f) *
+		      smooth((5300.f - hz) / 1900.f);
+	float activity = smooth((band[0] - 0.0008f) / 0.0042f) *
+			 smooth((0.25f - band[0]) / 0.17f);
+	return focus * range * activity;
 }
 
 static __device__ float gain_at(float hz, const float *row,
@@ -190,7 +228,7 @@ static __device__ float gain_at(float hz, const float *row,
 	const float *s = bands + BAND_STATE * b;
 	const float *adjacent = bands + BAND_STATE * next;
 	float gain = s[1] + t * (adjacent[1] - s[1]);
-	if (p[MUSIC_EQ] > 0.f)
+	if (p[MUSIC_EQ] > 0.f || p[CLARITY] > 0.f)
 		gain += s[5] + t * (adjacent[5] - s[5]);
 	float attacks = s[2] * p[TRANSIENT];
 	float crisp = smooth(hz / 3000.f);
@@ -227,6 +265,12 @@ extern "C" __global__ void shape(const float2 *src, float2 *out,
 		float2 mid = mul(add(l, r), g * row[2]);
 		float2 side = mul(add(l, mul(r, -1.f)), g * row[3] * spread);
 
+		if (p[DIALOGUE] > 0.f) {
+			const float *band = bands + BAND_STATE * (int)row[4];
+			float amount = p[DIALOGUE] * dialogue_mask(hz, stats + 3 * i, band);
+			mid = mul(mid, exp2f(3.5f * amount / 6.0206f));
+			side = mul(side, exp2f(-2.5f * amount / 6.0206f));
+		}
 		l = add(mid, side);
 		r = add(mid, mul(side, -1.f));
 	}

@@ -108,6 +108,7 @@ fn list_outputs() -> Result<()> {
         "{}",
         json!({
             "outputs": sinks.outputs,
+            "unavailable": sinks.unavailable,
             "selected": cfg.selected,
             "active": active,
             "preset": cfg.preset,

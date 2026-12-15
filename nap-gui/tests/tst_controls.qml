@@ -109,6 +109,30 @@ Item {
             sent({action:"route", device:"pc"})
             compare(app.hardware.id, "pc")
         }
+        function test_bluetooth_call_mode() {
+            const phone = mock.state.outputs.shift()
+            mock.state.unavailable = [{id:phone.id, name:"Wireless Headset", reason:"call-mode", codec:"mSBC"}]
+            mock.state.active = ""
+            mock.state.selected = phone.id
+            app.request({action:"refresh"})
+            tryCompare(app, "action", "")
+            const list = findChild(app, "deviceList")
+            const picker = findChild(app, "routeBox")
+            tryCompare(list, "count", 2)
+            compare(picker.find("Wireless Headset"), -1)
+            compare(picker.displayText, "Call mode (mSBC)")
+            compare(findChild(list.footerItem, "unavailableName").text, "Wireless Headset")
+            compare(findChild(list.footerItem, "unavailableReason").text, "Unavailable · Call mode (mSBC)")
+            const help = findChild(list.footerItem, "unavailableHelp")
+            verify(help.text.includes("mic") && help.text.includes("A2DP"))
+            verify(help.mapToItem(list, 0, help.height).y <= list.height)
+            mock.state.outputs.unshift(phone)
+            mock.state.unavailable = []
+            app.request({action:"refresh"})
+            tryCompare(list, "count", 3)
+            compare(picker.displayText, phone.name)
+            compare(mock.last, null)
+        }
         function test_tune() {
             pick("typeBox", 1)
             click("Analyze preset")

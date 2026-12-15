@@ -28,13 +28,13 @@ pub(crate) fn residual_db(dry: &[Frame], wet: &[Frame]) -> f64 {
     10.0 * (error / energy(dry)).log10()
 }
 
-struct Levels {
-    lufs: f64,
-    peak: f64,
-    crest: f64,
+pub(crate) struct Levels {
+    pub(crate) lufs: f64,
+    pub(crate) peak: f64,
+    pub(crate) crest: f64,
 }
 
-fn levels(frames: &[Frame], rate: u32) -> Result<Levels> {
+pub(crate) fn levels(frames: &[Frame], rate: u32) -> Result<Levels> {
     let mut meter = EbuR128::new(2, rate, Mode::I | Mode::TRUE_PEAK)?;
     meter.add_frames_f32(frames.as_flattened())?;
     let lufs = meter.loudness_global()?;

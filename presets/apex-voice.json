@@ -1,0 +1,40 @@
+{
+  "name": "NAP Apex Voice",
+  "width": 1.0,
+  "mono_bass_hz": 78,
+  "transient": 0.15,
+  "sharpness": 0.18,
+  "leveler": 0.61,
+  "dialogue": 1.0,
+  "attack_ms": 7,
+  "release_ms": 175,
+  "presence_db": 0.34,
+  "ceiling_db": -1.5,
+  "limiter_release_ms": 28,
+  "bass_headroom": 1.0,
+  "input_db": -0.2,
+  "output_db": -2.25,
+  "sub_bass": 0.13,
+  "eq": [
+    {"channel": "both", "kind": "high_pass", "hz": 22, "gain_db": 0, "q": 0.68},
+    {"channel": "both", "kind": "low_shelf", "hz": 58, "gain_db": 3.7, "q": 0.74},
+    {"channel": "both", "kind": "bell", "hz": 79, "gain_db": 9.8, "q": 0.97},
+    {"channel": "both", "kind": "bell", "hz": 103, "gain_db": 2.8, "q": 1.45},
+    {"channel": "both", "kind": "bell", "hz": 178, "gain_db": 3.5, "q": 1.48},
+    {"channel": "both", "kind": "bell", "hz": 355, "gain_db": 2.6, "q": 0.92},
+    {"channel": "mid", "kind": "bell", "hz": 740, "gain_db": -0.6, "q": 1.05},
+    {"channel": "mid", "kind": "bell", "hz": 1760, "gain_db": 2.3, "q": 1.5},
+    {"channel": "side", "kind": "bell", "hz": 880, "gain_db": -0.9, "q": 0.58},
+    {"channel": "side", "kind": "high_shelf", "hz": 4500, "gain_db": -4.8, "q": 0.74},
+    {"channel": "both", "kind": "bell", "hz": 7400, "gain_db": -0.55, "q": 1.56},
+    {"channel": "both", "kind": "high_shelf", "hz": 4050, "gain_db": 6.5, "q": 0.955},
+    {"channel": "both", "kind": "high_shelf", "hz": 255, "gain_db": 3.25, "q": 0.67}
+  ],
+  "compressor_bands": [
+    {"start_hz": 0, "end_hz": 58, "threshold_db": -18.1, "ratio": 3.9, "attack_ms": 4, "release_ms": 120, "makeup_db": 0},
+    {"start_hz": 58, "end_hz": 126, "threshold_db": -18.35, "ratio": 4.0, "attack_ms": 5.0, "release_ms": 92, "makeup_db": 0},
+    {"start_hz": 126, "end_hz": 200, "threshold_db": -16.5, "ratio": 3.5, "attack_ms": 5, "release_ms": 135, "makeup_db": 0},
+    {"start_hz": 200, "end_hz": 4600, "threshold_db": -25.5, "ratio": 1.36, "attack_ms": 11, "release_ms": 185, "makeup_db": 0.45},
+    {"start_hz": 4600, "end_hz": 9700, "threshold_db": -29, "ratio": 1.6, "attack_ms": 4, "release_ms": 90, "makeup_db": 0}
+  ]
+}

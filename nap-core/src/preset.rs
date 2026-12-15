@@ -77,6 +77,10 @@ pub struct NapParams {
     pub bass_headroom: f32,
     /// Lift quiet stereo detail under a stronger center in the same band, 0 to 1.
     pub spatial_detail: f32,
+    /// Focus speech-band energy when both channels share a strong center, 0 to 1.
+    pub dialogue: f32,
+    /// Level-dependent midrange and stereo detail lift, 0 to 1.
+    pub clarity: f32,
     /// Default gain reduction time constant in milliseconds.
     pub attack_ms: f32,
     /// Default gain recovery time constant in milliseconds.
@@ -134,6 +138,8 @@ fn neutral() -> NapParams {
         eq_persistence: 0.0,
         bass_headroom: 0.0,
         spatial_detail: 0.0,
+        dialogue: 0.0,
+        clarity: 0.0,
         attack_ms: 10.0,
         release_ms: 150.0,
         compressor_threshold_db: -2.5,
@@ -157,10 +163,18 @@ fn neutral() -> NapParams {
 }
 
 const BALANCED: &str = include_str!("../../presets/tactile-spatial-balanced.json");
-const BUILTINS: [(&str, &str); 8] = [
+const BUILTINS: [(&str, &str); 13] = [
     (
         "apex-clarity-deep",
         include_str!("../../presets/apex-clarity-deep.json"),
+    ),
+    ("apex-movie", include_str!("../../presets/apex-movie.json")),
+    ("apex-voice", include_str!("../../presets/apex-voice.json")),
+    ("movie", include_str!("../../presets/movie.json")),
+    ("voice", include_str!("../../presets/voice.json")),
+    (
+        "apex-clarity-deep-original",
+        include_str!("../../presets/apex-clarity-deep-original.json"),
     ),
     ("apex", include_str!("../../presets/apex.json")),
     ("tactile-spatial-balanced", BALANCED),
@@ -192,6 +206,9 @@ pub struct PresetInfo {
     pub width: f32,
     pub music_eq: f32,
     pub spatial_detail: f32,
+    pub dialogue: f32,
+    /// Level-dependent midrange and stereo detail lift, 0 to 1.
+    pub clarity: f32,
     pub bass_headroom: f32,
     pub ceiling_db: f32,
     pub tactile_spatial: bool,
@@ -241,6 +258,8 @@ impl NapParams {
             ("eq_persistence", self.eq_persistence),
             ("bass_headroom", self.bass_headroom),
             ("spatial_detail", self.spatial_detail),
+            ("dialogue", self.dialogue),
+            ("clarity", self.clarity),
             ("exciter", self.exciter),
             ("room", self.room),
             ("ir_mix", self.ir_mix),
@@ -406,6 +425,8 @@ impl PresetPaths {
                     width: p.width,
                     music_eq: p.music_eq,
                     spatial_detail: p.spatial_detail,
+                    dialogue: p.dialogue,
+                    clarity: p.clarity,
                     bass_headroom: p.bass_headroom,
                     ceiling_db: p.ceiling_db,
                     tactile_spatial: p.tactile_spatial,
@@ -807,10 +828,39 @@ mod tests {
     }
 
     #[test]
+    fn dialogue_defaults_to_off_and_voice_has_more_focus_than_movie() -> Result<()> {
+        let paths = PresetPaths::default();
+        let movie = paths.load("movie")?;
+        let voice = paths.load("voice")?;
+        assert!(movie.dialogue > 0. && voice.dialogue > movie.dialogue);
+        assert_eq!(paths.load("apex-clarity-deep-original")?.dialogue, 0.);
+        let p: NapParams = serde_json::from_str(r#"{"name":"Legacy"}"#)?;
+        assert_eq!((p.dialogue, p.clarity), (0., 0.));
+        for (standard, apex) in [(movie, "apex-movie"), (voice, "apex-voice")] {
+            let enhanced = paths.load(apex)?;
+            assert!(enhanced.dialogue >= standard.dialogue);
+            assert!(enhanced.sub_bass > standard.sub_bass);
+        }
+        for dialogue in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
+            let bad = NapParams {
+                dialogue,
+                ..p.clone()
+            };
+            assert!(bad.validate().is_err());
+            let bad = NapParams {
+                clarity: dialogue,
+                ..p.clone()
+            };
+            assert!(bad.validate().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn clarity_deep_embeds_the_spatial_and_three_band_bass_controls() -> Result<()> {
         let paths = PresetPaths::default();
-        let p = paths.load("apex-clarity-deep")?;
-        assert_eq!(p.name, "NAP Apex Clarity Deep");
+        let p = paths.load("apex-clarity-deep-original")?;
+        assert_eq!(p.name, "NAP Apex Clarity Deep Original");
         assert!(p.tactile_spatial && p.ir.is_none());
         assert_eq!((p.ir_mix, p.sub_bass, p.music_eq), (0.91, 0.19, 0.335));
         assert_eq!((p.width, p.bass_headroom, p.ceiling_db), (1.16, 1.0, -1.5));
@@ -826,8 +876,13 @@ mod tests {
         let first = entries.first().context("empty catalog")?;
         assert!(first.built_in);
         assert_eq!(first.id, "apex-clarity-deep");
-        assert_eq!(first.eq, p.eq);
-        assert_eq!(first.name, p.name);
+        let current = paths.load(&first.id)?;
+        assert_eq!(first.eq, current.eq);
+        assert_eq!(first.name, "NAP Apex Clarity Deep");
+        assert!(current.tactile_spatial && current.sub_bass > 0.);
+        assert_eq!((p.clarity, current.clarity), (0., 1.));
+        assert_eq!(current.sub_bass, p.sub_bass);
+        assert_eq!(current.compressor_bands, p.compressor_bands);
         Ok(())
     }
 

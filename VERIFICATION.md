@@ -8,9 +8,101 @@ driver 620.85.02 · CUDA 13.5 · PipeWire 1.6.12 · Rust 1.100.1
 9.33 ms had dropouts.** Use the default for music. The reported delays
 exclude Bluetooth, DAC buffering and the acoustics of the headphones.
 
+## Samsung reference comparison
+
+The Rust [reference harness](README.md#compare-against-a-recording)
+compared NAP with recordings of a Samsung phone playing two synthetic
+stereo test tracks over Bluetooth aptX. The phone was set to Dolby Atmos
+Music, Movie or Voice. The NAP signal was measured digitally before
+Bluetooth encoding. These measurements include the phone's output chain
+and codec. They cannot isolate a particular Dolby algorithm, predict how
+headphones fit or establish a listening preference.
+
+### How much do bass hits mask the center?
+
+Four bass bursts at 57, 79, 91 and 115 Hz played under steady tones.
+For each burst, the test compared the median pre-burst level to the
+lowest level during the burst in 40 ms Hann windows, 10 ms apart.
+The table shows the worst **center drop** at 1,677 Hz. Smaller values
+mean that more of the steady tone survived the hit.
+
+| Track and phone mode | Samsung | NAP preset | NAP |
+|---|---:|---|---:|
+| Quiet music | 0.45 dB | Apex Clarity Deep | <0.01 dB |
+| Full music | 8.26 dB | Apex Clarity Deep | 0.67 dB |
+| Full movie | 2.68 dB | Apex Movie | 0.15 dB |
+| Full voice | 5.94 dB | Apex Voice | 0.15 dB |
+
+The full-level Music recording's 3,929 Hz side pilot was too weak
+to score. No stereo dip is inferred for that comparison. The Voice
+recordings had a weak first sync marker. Both continuous music sections
+agreed within 0.03 dB across seven bands, but the worst center dip
+varied between 5.94 and 9.76 dB. The table uses the smaller reading.
+Treat these as observations on this setup. The public generator uses
+the same full-level pilot protocol with a different musical passage.
+The phone recordings are private.
+
+Deep uses a slow estimate of midrange and treble energy to reduce the
+lift on dense passages. Deep bass is excluded from that estimate.
+Movie and Voice use left/right covariance to favor centered sounds
+in the speech band. All three Apex profiles reserve bass headroom
+before full-band limiting. A different 77 Hz stress test still caused a
+1.49 dB center dip on Apex Movie and 0.92 dB on Apex Voice.
+
+### What changed at equal loudness?
+
+Each 12-second musical section was matched by integrated loudness.
+Values are NAP minus the corresponding Samsung mode. Stereo is the
+side/mid ratio within 350–4,000 Hz. It measures relative energy, not
+localization or listener preference. The tracks are instrumentals.
+No dialogue intelligibility test was performed.
+
+| NAP preset and track | 30–80 Hz | 80–160 Hz | 350–4,000 Hz | Stereo |
+|---|---:|---:|---:|---:|
+| Deep Original, quiet | +3.23 dB | +0.07 dB | −5.69 dB | −3.45 dB |
+| Deep, quiet | +2.17 dB | −0.58 dB | +0.85 dB | +1.00 dB |
+| Deep Original, full | +2.21 dB | +1.04 dB | −3.24 dB | −3.72 dB |
+| Deep, full | +0.50 dB | −0.41 dB | +0.86 dB | +0.48 dB |
+| Movie, full | −0.19 dB | −0.37 dB | −0.12 dB | −1.05 dB |
+| Apex Movie, full | +0.76 dB | −0.30 dB | −0.01 dB | −0.68 dB |
+| Voice, full | −0.18 dB | −0.34 dB | 0.00 dB | −0.74 dB |
+| Apex Voice, full | 0.00 dB | +0.30 dB | 0.00 dB | −3.71 dB |
+
+Samsung Music retained slightly more upper bass after matching.
+It also left more room for peaks relative to average power. The full
+track's crest factor was 16.05 dB on the phone, 9.79 dB on Deep Original
+and 9.35 dB on Deep. The extra average level comes with a tradeoff in
+transient contrast.
+Deep's midrange lost 1.18 dB on mono fold-down on the full track,
+compared with 1.07 dB on the phone. Apex Voice intentionally reduces
+side content. The standard Voice preset stays closer to the phone's
+balance. Preserve the original playback levels when checking whether
+a preset actually weakened the kick or lowered the volume.
+
+### Checks against the previous release
+
+On the two musical sections at **unchanged gain**, Deep gained 1.56 and
+1.68 LU over Deep Original. The 30–80 Hz level changed by +0.50
+and −0.03 dB, respectively. On the separate [synthetic bass and stereo
+test](tests/verify_deep.py), sustained sub-bass rose by 0.14 and 0.15 dB,
+and kick attack rose by 0.66 and 0.04 dB. Deep's preset ceiling changed
+from −1.5 to −1.0 dBTP. The 21-second render measured −1.24 dBTP.
+
+The 21 Deep checks and 15 [Movie and Voice checks](tests/verify_modes.py)
+passed on both the NVIDIA GPU and the Radeon 780M via ZLUDA. On the
+21-second test the NVIDIA run had one host hop over 10.67 ms out of
+1,972, and the AMD run had zero. Offline timing includes host scheduling.
+The original Deep preset rendered byte-identically to the saved JSON
+on the NVIDIA GPU. It remains available as `apex-clarity-deep-original`.
+
+The 30-second private PipeWire test switched from Deep to Apex Movie,
+bypass and Apex Voice at quantum 512. Both channels retained a 3,136-frame
+delay at 48 kHz with zero xruns. The bypass residual was below −128 dB.
+Run `NAP_TEST_MODES=1 pw-nap/tests/pipewire.sh` to repeat it.
+
 ## Apex Clarity Deep and GPU backends
 
-The desktop release was checked with a fresh home directory, the built-in
+These earlier results describe **Deep Original**. The desktop release was checked with a fresh home directory, the built-in
 presets and no Swift Audio or EasyEffects installation. On NVIDIA the
 embedded Deep preset and the original JSON rendered **byte-identical WAV
 files** from the same 20-second [hybrid probe](tests/verify_hybrid.py).

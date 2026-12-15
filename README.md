@@ -7,7 +7,7 @@ interface and CUDA DSP kernels. NAP runs independently of Swift Audio
 and EasyEffects.
 
 **Apex Clarity Deep** is the default for new desktop installations.
-Choose from eight built-in presets, set a default for every device or
+Choose from 13 built-in presets, set a default for every device or
 save a different sound for your speakers, headphones and earbuds.
 Closing the app leaves the audio service running.
 
@@ -81,7 +81,14 @@ stereo output at a time. It recognizes Bluetooth stereo, built-in speakers,
 analog jacks, USB and HDMI/DisplayPort sinks exposed by BlueZ or ALSA with
 front-left and front-right channels. It preserves streams explicitly pinned
 to other physical devices. Inactive ports, mono, call profiles, surround
-and virtual sinks are excluded. Switch the card to stereo first if needed.
+and virtual sinks are excluded from routing.
+
+**Headphones missing during a call?** When an app uses the headset mic,
+Bluetooth may switch to mono HFP/HSP. NAP shows the unavailable headset
+and its call codec when PipeWire exposes the output. Select the laptop
+or USB microphone in the calling app, then return the headphones to
+A2DP stereo in the system sound settings. A pinned headset becomes
+eligible again when its stereo output returns.
 NAP leaves profiles, codecs, mute state and device volume alone. Use one
 automatic playback processor at a time to avoid double processing.
 
@@ -175,7 +182,12 @@ confirm Bluetooth delivery.
 
 | ID | Tuning |
 |---|---|
-| [`apex-clarity-deep`](presets/apex-clarity-deep.json) | Deep kick, sub-octave bass and Tactile Spatial with extra vocal and stereo detail. Desktop default. |
+| [`apex-clarity-deep`](presets/apex-clarity-deep.json) | Music. Adaptive midrange, stereo detail, deep kick and Tactile Spatial. Desktop default. |
+| [`apex-movie`](presets/apex-movie.json) | Films. Centered dialogue, wider effects and tactile sub-bass. |
+| [`apex-voice`](presets/apex-voice.json) | Speech. Strongest center focus, level control and extra bass weight. |
+| [`movie`](presets/movie.json) | Samsung Movie-inspired balance with moderate dialogue focus and wide effects. |
+| [`voice`](presets/voice.json) | Samsung Voice-inspired balance with reduced rumble and steadier speech levels. |
+| [`apex-clarity-deep-original`](presets/apex-clarity-deep-original.json) | The previous Deep tuning, saved for comparison. |
 | [`apex`](presets/apex.json) | Music + Tactile Spatial with steadier quiet parts during heavy bass and selective stereo lift. |
 | `samsung-music-tactile` | Music-inspired adaptive EQ, strong bass and the built-in spatial response. |
 | `tactile-spatial-balanced` | Focused bass, transient shaping and lightweight stereo cues. Standalone CLI default. |
@@ -186,10 +198,21 @@ confirm Bluetooth delivery.
 
 ## NAP Apex
 
-Apex keeps the bass EQ, sub-octave synthesis and headphone response of
+Use **Apex Clarity Deep** for music, **Apex Movie** for films or
+**Apex Voice** for speech. Select the device or **All devices** in the
+desktop app and apply the preset. These are stereo mixes for any supported
+stereo output. Use **Analyze preset** for small speakers or earbuds. Saved custom
+tunings keep their own settings until you tune them again.
+
+The standard Movie and Voice presets were tuned against a Samsung phone's
+Bluetooth output. The Apex versions add bass synthesis and increase center
+focus. The [comparison results](VERIFICATION.md#samsung-reference-comparison)
+explain what was measured and where the profiles differ.
+
+The original `apex` keeps the bass EQ, sub-octave synthesis and headphone response of
 Samsung Music + Tactile Spatial. It trades a little attack on loud kicks
-for less of a dip in quiet parts of the mix. Three optional CUDA controls
-accept values from 0 to 1 and default to zero in other presets.
+for less of a dip in quiet parts of the mix. The following CUDA controls accept
+values from 0 to 1 and default to zero when omitted.
 
 * `bass_headroom` estimates the centered bass peak after EQ and compression.
   When that peak approaches the limiter ceiling, NAP reduces bass below
@@ -200,6 +223,12 @@ accept values from 0 to 1 and default to zero in other presets.
 * `spatial_detail` lifts a quiet stereo difference when a stronger centered
   part shares its frequency. The lift fades out at the low and high ends
   and leaves the center signal alone.
+* `clarity` brings the midrange forward on quiet material and reduces
+  the lift on dense mixes. Its level detector excludes deep bass. Stereo
+  expansion tapers off for negatively correlated signals.
+* `dialogue` emphasizes shared left/right content in the speech range.
+  It can also bring centered instruments forward. It cannot isolate a
+  speaker from music or recover missing audio.
 
 Try the [blind listening test](tests/listen/README.md) with the included
 groove or a clip of your own. Apex, the original hybrid and `dap-music` are
@@ -255,6 +284,41 @@ correlation and phase coherence. Transient windows are selected on the dry
 signal and reused for both tracks. Coherence measures phase consistency, so
 an inverted pair can have high coherence and negative correlation. Compare
 presets at matched loudness when listening.
+
+### Compare against a recording
+
+Use `--reference` with an aligned stereo recording of the **same source**
+at the same sample rate and frame count. The example below compares the
+new Deep with the previous version. Replace `previous.wav` with a recording
+of the test processed on another device to measure that device.
+
+```bash
+mkdir -p bench
+nap-harness --generate-probe -o bench/probe.wav
+nap-harness bench/probe.wav --preset apex-clarity-deep-original -o bench/previous.wav
+nap-harness bench/probe.wav --preset apex-clarity-deep --reference bench/previous.wav \
+  --probe --json -o bench/deep.wav > bench/comparison.json
+```
+
+Omit `--json` for a terminal table. Omit `--probe` when comparing ordinary
+music. External captures need trimming and clock alignment before the
+comparison. On the generated 24-second probe, align the two noise markers
+at 0.8 and 22.35 seconds. Check for dropouts and keep the source and
+playback volume fixed between recordings.
+
+The Rust harness renders on the GPU, then uses batched 8,192-point cuFFT
+transforms on overlapping Hann windows for the comparison. It matches
+integrated loudness for the spectral differences and leaves the rendered
+WAV unchanged. Values are NAP minus reference. In probe mode the loudness,
+peak and spectrum cover 1.5–13.5 seconds. The separate stress section
+measures the largest drop of a center tone and a side tone during four
+bass bursts. A weak or missing pilot gives `n/a` or JSON `null` for that
+channel. A missing pair invalidates the probe.
+
+A positive side/mid change means stronger channel differences. Check the
+mono fold-down alongside it. A larger negative fold value means more
+level is lost when the channels are summed. A brighter, wider or louder
+signal does not establish a listening preference.
 
 ## Manual PipeWire playback
 
@@ -413,11 +477,15 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --release --locked
 cargo test --workspace --release --locked -- --test-threads=1
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software /usr/lib/qt6/bin/qmltestrunner -input nap-gui/tests
+cargo test --release --locked -p nap-harness --bin nap-harness -- --ignored --test-threads=1
+python tests/verify_deep.py
+python tests/verify_modes.py
 python tests/verify_hybrid.py
 python tests/verify_apex.py
 python tests/verify_apex.py --swept
 python tests/listen/build.py
 NAP_TEST_ROUTER=1 pw-nap/tests/pipewire.sh
+NAP_TEST_MODES=1 pw-nap/tests/pipewire.sh
 NAP_TEST_SINK=1 NAP_QUANTUM=512 pw-nap/tests/pipewire.sh
 NAP_QUANTUM=512 pw-nap/tests/pipewire.sh
 ```

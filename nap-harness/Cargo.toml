@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Offline stereo rendering and verification for Novesce Audio Processor"
 
 [dependencies]
+cudarc.workspace = true
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 ebur128 = { version = "0.1.11", features = ["precision-true-peak"] }

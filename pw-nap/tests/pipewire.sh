@@ -4,8 +4,9 @@
 # NAP_TEST_SINK=1 exercises desktop routing with pipewire-pulse,
 # pactl, pacat, parec, Python 3 and timeout on the same private graph.
 # NAP_TEST_ROUTER=1 exercises the desktop service with simulated devices.
+# NAP_TEST_MODES=1 exercises Deep, Apex Movie, bypass and Apex Voice at 48 kHz.
 set -euo pipefail
-if [[ ${NAP_TEST_ROUTER:-0} == 1 ]]; then
+if [[ ${NAP_TEST_ROUTER:-0} == 1 || ${NAP_TEST_MODES:-0} == 1 ]]; then
     export NAP_QUANTUM=512
 fi
 export NAP_QUANTUM=${NAP_QUANTUM:-128}
@@ -73,7 +74,15 @@ if [[ ${NAP_TEST_SINK:-0} == 1 || ${NAP_TEST_ROUTER:-0} == 1 ]]; then
     source "$2/sink.inc.sh"
     exit 0
 fi
-"$exe" --preset tactile-spatial-balanced --fft-size "$FFT" --quantum "$NAP_QUANTUM" > filter.log 2>&1 &
+initial=tactile-spatial-balanced
+middle=apex
+final=$initial
+if [[ ${NAP_TEST_MODES:-0} == 1 ]]; then
+    initial=apex-clarity-deep
+    middle=apex-movie
+    final=apex-voice
+fi
+"$exe" --preset "$initial" --fft-size "$FFT" --quantum "$NAP_QUANTUM" > filter.log 2>&1 &
 filter=$!
 "$1/examples/probe" > probe.log 2>&1 &
 probe=$!
@@ -106,7 +115,7 @@ jq -e --argjson cycles "$CYCLES" --argjson fixed "$((FFT + 64))" \
 pw-top -b -n 32 > top.log &
 monitor=$!
 "$exe" --status | tee status.log
-for preset in apex bypass tactile-spatial-balanced; do
+for preset in "$middle" bypass "$final"; do
     sleep 7
     "$exe" --switch "$preset" | tee -a status.log
     "$exe" --status | tee -a status.log
@@ -122,6 +131,6 @@ wait "$filter"
 awk -v q="$NAP_QUANTUM" '$9 ~ /^[0-9]+$/ && $9 != 0 { print; bad=1 }
      $NF == "pw-gpudap" && $1 == "R" && $3 == q && $4 == 48000 { count++ }
      END { print count, "active pw-top observations"; exit bad || count < 30 }' top.log
-tail -n 1 status.log | grep -Eq "^ok rate=48000 quantum=$NAP_QUANTUM latency_frames=$DELAY frames=[0-9]+ underruns=0 overruns=0 ${backend}preset=tactile-spatial-balanced$"
+tail -n 1 status.log | grep -Eq "^ok rate=48000 quantum=$NAP_QUANTUM latency_frames=$DELAY frames=[0-9]+ underruns=0 overruns=0 ${backend}preset=${final}$"
 echo "PASS 30 seconds at 48 kHz, stereo $DELAY-frame latency and zero xruns"
 TEST

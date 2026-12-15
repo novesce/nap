@@ -28,6 +28,16 @@ pub struct Output {
     pub priority: u64,
 }
 
+/// Connected Bluetooth devices which cannot accept NAP's stereo route.
+/// Keep them separate so a voice sink cannot be selected by the router.
+#[derive(Debug, Serialize)]
+pub struct Unavailable {
+    id: String,
+    name: String,
+    reason: &'static str,
+    codec: String,
+}
+
 fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
@@ -45,6 +55,71 @@ fn encoded(value: &str) -> String {
     id
 }
 
+fn bluetooth_id(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stable, suffix))
+            if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            encoded(stable)
+        }
+        _ => encoded(name),
+    }
+}
+
+fn bluetooth_call(s: &Value) -> bool {
+    let props = &s["properties"];
+    let codec = string(&props["api.bluez5.codec"]);
+    codec.eq_ignore_ascii_case("msbc")
+        || codec.eq_ignore_ascii_case("cvsd")
+        || string(&s["active_port"]).ends_with("-hf-output")
+        || [
+            "api.bluez5.profile",
+            "bluez5.profile",
+            "device.profile.name",
+        ]
+        .iter()
+        .any(|key| {
+            let profile = string(&props[*key]).to_ascii_lowercase();
+            ["headset-", "handsfree-", "hfp", "hsp"]
+                .iter()
+                .any(|prefix| profile.starts_with(prefix))
+        })
+}
+
+impl Unavailable {
+    fn from_sink(s: &Value) -> Option<Self> {
+        let name = s["name"].as_str()?;
+        let props = &s["properties"];
+        if !name.starts_with("bluez_output.")
+            || !matches!(string(&props["device.api"]), "" | "bluez5")
+            || matches!(string(&props["device.class"]), "filter" | "monitor")
+        {
+            return None;
+        }
+        let reason = if bluetooth_call(s) {
+            "call-mode"
+        } else if string(&s["channel_map"]) != "front-left,front-right" {
+            "not-stereo"
+        } else {
+            return None;
+        };
+        let codec = string(&props["api.bluez5.codec"]);
+        Some(Self {
+            id: bluetooth_id(name),
+            name: s["description"]
+                .as_str()
+                .unwrap_or("Bluetooth audio")
+                .to_owned(),
+            reason,
+            codec: if codec.eq_ignore_ascii_case("msbc") {
+                "mSBC".to_owned()
+            } else {
+                codec.to_ascii_uppercase()
+            },
+        })
+    }
+}
+
 impl Output {
     pub fn from_sink(s: &Value) -> Option<Self> {
         let props = &s["properties"];
@@ -52,22 +127,13 @@ impl Output {
         let api = string(&props["device.api"]);
         let bt = name.starts_with("bluez_output.");
         let alsa = name.starts_with("alsa_output.");
-        let voice = bt
-            && ["api.bluez5.profile", "device.profile.name"]
-                .iter()
-                .any(|key| {
-                    let profile = string(&props[*key]).to_ascii_lowercase();
-                    ["headset-", "handsfree-", "hfp", "hsp"]
-                        .iter()
-                        .any(|prefix| profile.starts_with(prefix))
-                });
         // Skip monitor/filter sinks, voice profiles, surround and pro-audio
         // layouts. Do not change card profiles or guess at a channel mix.
         if !(bt || alsa)
             || !matches!(api, "" | "bluez5" | "alsa")
             || string(&s["channel_map"]) != "front-left,front-right"
             || matches!(string(&props["device.class"]), "filter" | "monitor")
-            || voice
+            || (bt && bluetooth_call(s))
         {
             return None;
         }
@@ -138,15 +204,12 @@ impl Output {
         } else {
             "unknown"
         };
-        let mut id = encoded(name);
-        if bt {
-            if let Some((stable, suffix)) = name.rsplit_once('.')
-                && !suffix.is_empty()
-                && suffix.bytes().all(|b| b.is_ascii_digit())
-            {
-                id = encoded(stable);
-            }
-        } else if !port.is_empty() && kind != "HDMI" {
+        let mut id = if bt {
+            bluetooth_id(name)
+        } else {
+            encoded(name)
+        };
+        if !bt && !port.is_empty() && kind != "HDMI" {
             // A single analog PCM may alternate between speakers and the jack.
             id.push('@');
             id.push_str(&encoded(port));
@@ -223,16 +286,28 @@ fn list(kind: &str) -> Result<Vec<Value>> {
 
 pub struct Sinks {
     pub outputs: Vec<Output>,
+    pub unavailable: Vec<Unavailable>,
     pub virtual_present: bool,
 }
 
 impl Sinks {
     pub fn read() -> Result<Self> {
-        let sinks = list("sinks")?;
-        Ok(Self {
+        Ok(Self::from_list(&list("sinks")?))
+    }
+
+    fn from_list(sinks: &[Value]) -> Self {
+        let outputs: Vec<_> = sinks.iter().filter_map(Output::from_sink).collect();
+        let unavailable = sinks
+            .iter()
+            .filter_map(Unavailable::from_sink)
+            // The previous profile may linger briefly while switching back.
+            .filter(|device| !outputs.iter().any(|out| out.id == device.id))
+            .collect();
+        Self {
             virtual_present: sinks.iter().any(|s| s["name"] == VIRTUAL),
-            outputs: sinks.iter().filter_map(Output::from_sink).collect(),
-        })
+            outputs,
+            unavailable,
+        }
     }
 
     pub fn active(&self) -> Result<Option<&Output>> {
@@ -317,6 +392,49 @@ mod tests {
         assert_eq!((out.kind, out.profile), ("Bluetooth", "earbuds"));
         sink["name"] = json!("bluez_output.00_01_02_03_04_05.14");
         assert_eq!(out.id, Output::from_sink(&sink).unwrap().id);
+    }
+
+    #[test]
+    fn call_mode_is_reported_without_becoming_routable() {
+        let mut call = fixture("bluez_output.00_01_02_03_04_05.1");
+        call["description"] = json!("Wireless Headset");
+        call["channel_map"] = json!("mono");
+        call["active_port"] = json!("headphone-hf-output");
+        call["properties"] = json!({
+            "device.api":"bluez5", "api.bluez5.profile":"headset-head-unit", "api.bluez5.codec":"msbc"
+        });
+        let mut sinks = Sinks::from_list(std::slice::from_ref(&call));
+        assert!(sinks.outputs.is_empty());
+        assert_eq!(
+            json!(sinks.unavailable),
+            json!([{
+                "id":"bluez_output.00_01_02_03_04_05", "name":"Wireless Headset",
+                "reason":"call-mode", "codec":"mSBC"
+            }])
+        );
+        // A stale voice endpoint must not hide the restored stereo device.
+        let stereo = fixture("bluez_output.00_01_02_03_04_05.2");
+        sinks = Sinks::from_list(&[call, stereo]);
+        assert_eq!(sinks.outputs.len(), 1);
+        assert!(sinks.unavailable.is_empty());
+    }
+
+    #[test]
+    fn distinguish_voice_profiles_from_other_mono_outputs() {
+        let mut bt = fixture("bluez_output.00_01_02_03_04_05.1");
+        for props in [
+            json!({"api.bluez5.codec":"mSBC"}),
+            json!({"device.profile.name":"hfp-hf"}),
+        ] {
+            bt["properties"] = props;
+            assert!(Output::from_sink(&bt).is_none());
+            assert_eq!(Unavailable::from_sink(&bt).unwrap().reason, "call-mode");
+        }
+        bt["properties"] = json!({});
+        bt["channel_map"] = json!("mono");
+        assert_eq!(Unavailable::from_sink(&bt).unwrap().reason, "not-stereo");
+        bt["properties"] = json!({"device.class":"monitor"});
+        assert!(Unavailable::from_sink(&bt).is_none());
     }
 
     #[test]

@@ -1,0 +1,38 @@
+{
+  "name": "NAP Movie",
+  "width": 1.35,
+  "mono_bass_hz": 82,
+  "transient": 0.19,
+  "sharpness": 0.28,
+  "leveler": 0.46,
+  "dialogue": 0.3,
+  "attack_ms": 7,
+  "release_ms": 165,
+  "presence_db": 0.44,
+  "ceiling_db": -1.5,
+  "limiter_release_ms": 35,
+  "room": 0.12,
+  "bass_headroom": 0.92,
+  "spatial_detail": 0.97,
+  "headphone_angle_deg": 45,
+  "tactile_spatial": true,
+  "ir_mix": 0.68,
+  "eq": [
+    {"channel": "both", "kind": "high_pass", "hz": 23, "gain_db": 0, "q": 0.7},
+    {"channel": "both", "kind": "low_shelf", "hz": 84, "gain_db": 1.55, "q": 0.69},
+    {"channel": "both", "kind": "bell", "hz": 115, "gain_db": 3.5, "q": 0.85},
+    {"channel": "both", "kind": "bell", "hz": 315, "gain_db": 1.35, "q": 0.78},
+    {"channel": "mid", "kind": "bell", "hz": 700, "gain_db": 1.4, "q": 0.95},
+    {"channel": "mid", "kind": "bell", "hz": 1890, "gain_db": 1.05, "q": 0.89},
+    {"channel": "side", "kind": "bell", "hz": 1750, "gain_db": -0.25, "q": 1.55},
+    {"channel": "side", "kind": "high_shelf", "hz": 2450, "gain_db": 2.2, "q": 0.7},
+    {"channel": "both", "kind": "bell", "hz": 7450, "gain_db": -0.85, "q": 1.65},
+    {"channel": "side", "kind": "bell", "hz": 700, "gain_db": 6.4, "q": 0.89},
+    {"channel": "side", "kind": "bell", "hz": 240, "gain_db": -1.4, "q": 0.7},
+    {"channel": "both", "kind": "high_shelf", "hz": 6450, "gain_db": 5.5, "q": 0.74}
+  ],
+  "compressor_bands": [
+    {"start_hz": 0, "end_hz": 180, "threshold_db": -17.45, "ratio": 2.85, "attack_ms": 6, "release_ms": 145, "makeup_db": 0},
+    {"start_hz": 500, "end_hz": 3600, "threshold_db": -23, "ratio": 1.18, "attack_ms": 14, "release_ms": 190, "makeup_db": 0.35}
+  ]
+}
