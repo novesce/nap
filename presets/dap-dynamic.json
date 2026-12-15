@@ -1,0 +1,22 @@
+{
+  "name": "DAP Dynamic",
+  "input_db": -1,
+  "width": 1.16,
+  "mono_bass_hz": 125,
+  "transient": 0.38,
+  "sharpness": 0.46,
+  "sub_bass": 0.27,
+  "leveler": 0.46,
+  "attack_ms": 6,
+  "release_ms": 90,
+  "exciter": 0.13,
+  "presence_db": 0.9,
+  "ceiling_db": -1,
+  "limiter_release_ms": 35,
+  "room": 0.055,
+  "eq": [
+    { "channel": "both", "kind": "bell", "hz": 82, "gain_db": 2.6, "q": 0.9 },
+    { "channel": "both", "kind": "bell", "hz": 320, "gain_db": -0.8, "q": 0.8 },
+    { "channel": "mid", "kind": "bell", "hz": 2050, "gain_db": 1, "q": 0.9 }
+  ]
+}

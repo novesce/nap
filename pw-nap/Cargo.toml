@@ -1,0 +1,15 @@
+[package]
+name = "pw-nap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Novesce Audio Processor for PipeWire"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+nap-core = { path = "../nap-core" }
+libc = "0.2"
+pipewire = "0.10.1"
+rtrb = "0.4"

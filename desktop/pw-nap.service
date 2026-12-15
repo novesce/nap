@@ -1,0 +1,18 @@
+[Unit]
+Description=NAP — Novesce Audio Processor (headphone routing)
+Wants=pipewire-pulse.service wireplumber.service
+After=pipewire-pulse.service wireplumber.service
+StartLimitIntervalSec=60
+StartLimitBurst=6
+
+[Service]
+EnvironmentFile=-%h/.config/gpudap/headphones.conf
+EnvironmentFile=-%h/.config/nap/headphones.conf
+ExecStart=%h/.local/bin/nap-headphones
+Restart=on-failure
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=12
+
+[Install]
+WantedBy=default.target

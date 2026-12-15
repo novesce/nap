@@ -1,0 +1,21 @@
+{
+  "name": "DAP Music",
+  "input_db": -0.5,
+  "width": 1.08,
+  "mono_bass_hz": 120,
+  "transient": 0.18,
+  "sharpness": 0.25,
+  "sub_bass": 0.09,
+  "leveler": 0.17,
+  "attack_ms": 14,
+  "release_ms": 190,
+  "exciter": 0.06,
+  "presence_db": 0.55,
+  "ceiling_db": -1,
+  "limiter_release_ms": 55,
+  "room": 0.025,
+  "eq": [
+    { "channel": "both", "kind": "low_shelf", "hz": 110, "gain_db": 1.4, "q": 0.72 },
+    { "channel": "mid", "kind": "bell", "hz": 1700, "gain_db": 0.6, "q": 0.9 }
+  ]
+}

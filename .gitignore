@@ -1,0 +1,9 @@
+/target/
+/bench/
+*.wav
+*.flac
+__pycache__/
+*.log
+*.pyc
+.env
+headphones.conf

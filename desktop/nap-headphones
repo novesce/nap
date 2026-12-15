@@ -1,0 +1,142 @@
+#!/usr/bin/python3
+"""Keep a process-owned CUDA sink attached only to the configured stereo headphones."""
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess as sp
+import time
+
+os.environ["LC_ALL"] = "C"
+DEVICE = os.environ.get("NAP_DEVICE") or os.environ.get("GPUDAP_DEVICE")
+# Keep stable object names for saved WirePlumber routes and volume levels.
+VIRTUAL = "pw-gpudap-sink"
+EXE = Path(__file__).resolve().with_name("pw-nap")
+PRESET = os.environ.get("NAP_PRESET") or os.environ.get("GPUDAP_PRESET", "samsung-music-tactile")
+stopping = False
+
+
+def stop(*_):
+    global stopping
+    stopping = True
+
+
+def run(*args, check=True):
+    return sp.run(args, check=check, stdout=sp.PIPE, text=True, timeout=5).stdout.strip()
+
+
+def get(kind):
+    return json.loads(run("pactl", "-f", "json", "list", kind))
+
+
+def find_device(sinks):
+    for s in sinks:
+        if (s["name"].rsplit(".", 1)[0] == DEVICE
+                and s["channel_map"] == "front-left,front-right"):
+            return s["name"]
+    return None
+
+
+def links(device):
+    for ch in ("FL", "FR"):
+        yield f"pw-gpudap:output_{ch}", f"{device}:playback_{ch}"
+        yield f"{VIRTUAL}:monitor_{ch}", f"pw-gpudap:input_{ch}"
+
+
+def connected():
+    out, result = "", set()
+    for line in run("pw-link", "-l").splitlines():
+        if line and not line.startswith(" "):
+            out = line
+        elif "|-> " in line:
+            result.add((out, line.split("|-> ", 1)[1]))
+    return result
+
+
+def route(device, process):
+    # Let WirePlumber finish restoring ports and volume before making links.
+    required = set(links(device))
+    for _ in range(100):
+        if process.poll() is not None or stopping:
+            raise RuntimeError("filter exited during setup")
+        ports = set(run("pw-link", "-io").splitlines())
+        if all(a in ports and b in ports for a,b in required):
+            sinks = get("sinks")
+            if any(s["name"] == VIRTUAL for s in sinks):
+                break
+        time.sleep(0.08)
+    else:
+        raise RuntimeError("stereo ports unavailable")
+    # Both links go idle with the last player. Never feed the default sink
+    # back into itself or put a second processor after the GPU.
+    for source, target in links(device):
+        run("pw-link", "-P", source, target)
+    if not required.issubset(connected()):
+        raise RuntimeError("incomplete stereo route")
+    run(EXE, "--status")
+    if stopping:
+        return
+    old = {s["index"] for s in sinks if s["name"] in (device, "easyeffects_sink")}
+    run("pactl", "set-default-sink", VIRTUAL)
+    time.sleep(0.2)
+    # EasyEffects can leave existing streams pinned. Move playback only,
+    # preserving apps deliberately assigned to other physical outputs.
+    for stream in get("sink-inputs"):
+        if stream["sink"] in old:
+            run("pactl", "move-sink-input", str(stream["index"]), VIRTUAL, check=False)
+    print("Headphones ready through " + PRESET, flush=True)
+
+
+def finish(process):
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=4)
+        except sp.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def main():
+    if not DEVICE or DEVICE == VIRTUAL:
+        raise ValueError("missing physical headphone identifier")
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    current, child = None, None
+    events = sp.Popen(["pactl", "subscribe"], stdout=sp.PIPE)
+    try:
+        while not stopping:
+            if events.poll() is not None:
+                raise RuntimeError("Pulse server disconnected")
+            if child is not None and child.poll() is not None:
+                raise RuntimeError("GPU filter exited")
+            device = find_device(get("sinks"))
+            if current != device:
+                finish(child)
+                current, child = device, None
+                if device:
+                    child = sp.Popen([EXE, "--sink", "--preset", PRESET])
+                    route(device, child)
+                else:
+                    print("Headphones disconnected, CUDA released", flush=True)
+            elif child is not None and not set(links(device)).issubset(connected()):
+                raise RuntimeError("headphone ports changed")
+            # Ignore volume and stream changes. A manual output choice wins
+            # until the next connection. Periodically check for a dead worker.
+            deadline = time.monotonic() + 10
+            while not stopping and time.monotonic() < deadline:
+                if child is not None and child.poll() is not None:
+                    break
+                if select.select([events.stdout], [], [], 1)[0]:
+                    data = os.read(events.stdout.fileno(), 65536)
+                    if not data or b" on sink #" in data or b" on card #" in data:
+                        time.sleep(.15)
+                        break
+    finally:
+        finish(child)
+        finish(events)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,435 @@
+#include <cuda_runtime.h>
+
+#define BANDS 40
+#define TAU 6.283185307179586f
+
+/* Host tables live in design.rs. Indexing uses frames, not samples. */
+enum control {
+	RATE, BYPASS, INPUT, OUTPUT, WIDTH, MONO, TRANSIENT, SHARP,
+	SUB, LEVEL, EXCITE, PRESENCE, CAP, RECOVER, TRACK,
+	MUSIC_EQ, MUSIC_TRACK, MUSIC_SLEW, DYNAMICS,
+};
+
+enum { BAND_STATE = 6, BAND_CONTROLS = 7 };
+
+static __device__ float unit(float x)
+{
+	return fminf(1.f, fmaxf(0.f, x));
+}
+
+static __device__ float smooth(float x)
+{
+	x = unit(x);
+	return x * x * (3.f - 2.f * x);
+}
+
+static __device__ float2 mul(float2 a, float m)
+{
+	return make_float2(a.x * m, a.y * m);
+}
+
+static __device__ float2 add(float2 a, float2 b)
+{
+	return make_float2(a.x + b.x, a.y + b.y);
+}
+
+static __device__ float2 cmul(float2 a, float2 b)
+{
+	return make_float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+static __device__ float power(float2 a)
+{
+	return a.x * a.x + a.y * a.y;
+}
+
+/* The last quarter is new. Only its own thread writes a given history cell. */
+extern "C" __global__ void frame(const float2 *in, float2 *history,
+				float *time, const float *win,
+				const unsigned *tick, unsigned n)
+{
+	unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+	unsigned h = n / 4;
+	unsigned pos = (i + ((*tick + 1) & 3) * h) & (n - 1);
+
+	if (i >= n)
+		return;
+	float2 x = history[pos];
+
+	if (i >= 3 * h) {
+		x = in[i - 3 * h];
+		history[pos] = x;
+	}
+	time[i] = x.x * win[i];
+	time[n + i] = x.y * win[i];
+}
+
+/* Linked stereo RMS and positive spectral flux, one warp per ERB band. */
+extern "C" __global__ void measure(const float2 *spec, float *bands,
+				  const unsigned *edges, const float *p,
+				  unsigned n)
+{
+	unsigned b = blockIdx.x;
+	unsigned bins = n / 2 + 1;
+	float e = 0.f;
+
+	for (unsigned i = edges[b] + threadIdx.x; i < edges[b + 1]; i += 32)
+		e += power(spec[i]) + power(spec[i + bins]);
+	for (int stride = 16; stride; stride >>= 1)
+		e += __shfl_down_sync(0xffffffff, e, stride);
+	if (threadIdx.x)
+		return;
+	float *s = bands + BAND_STATE * b;
+	float rms = sqrtf(e / 0.375f) * p[INPUT] / n;
+	float onset = unit((rms - s[0]) / (rms + 0.0001f));
+	float db = 20.f * log10f(rms + 1.e-9f);
+	float lift = unit((db + 76.f) / 20.f) *
+		     fminf(6.f, fmaxf(0.f, -32.f - db) * 0.22f);
+	float gain = (lift - fmaxf(db + 18.f, 0.f) * 0.45f) * p[LEVEL];
+	const float *row = p + DYNAMICS + BAND_CONTROLS * b;
+
+	gain += row[4] - fmaxf(0.f, db - row[0]) * row[1];
+	s[0] += (rms - s[0]) * p[TRACK];
+	s[1] += (gain - s[1]) * (gain < s[1] ? row[2] : row[3]);
+	s[2] = onset;
+	s[3] = unit((db + 45.f) / 26.f);
+	if (p[MUSIC_EQ] > 0.f)
+		s[4] += (rms * rms - s[4]) * p[MUSIC_TRACK];
+}
+
+/* A single warp estimates the track's spectral balance. Weight by activity,
+ * so a missing instrument never calls for a large boost in an empty band.
+ * The bass compressor and sub synthesis retain their own contour. */
+extern "C" __global__ void music_balance(float *bands, const float *p)
+{
+	if (p[MUSIC_EQ] == 0.f)
+		return;
+	float diff[2] = {}, weight[2] = {};
+	float total = 0.f, sum = 0.f;
+	for (int j = 0; j < 2; ++j) {
+		int b = threadIdx.x + 32 * j;
+		if (b >= BANDS)
+			continue;
+		const float *row = p + DYNAMICS + BAND_CONTROLS * b;
+		float db = 10.f * log10f(bands[BAND_STATE * b + 4] + 1.e-14f);
+		float hz = row[5];
+		weight[j] = smooth((db + 68.f) / 22.f) *
+			    smooth((hz - 200.f) / 170.f) *
+			    smooth((20000.f - hz) / 4000.f);
+		diff[j] = row[6] - db;
+		total += weight[j];
+		sum += weight[j] * diff[j];
+	}
+	for (int stride = 16; stride; stride >>= 1) {
+		sum += __shfl_xor_sync(0xffffffff, sum, stride);
+		total += __shfl_xor_sync(0xffffffff, total, stride);
+	}
+	float mean = sum / fmaxf(0.001f, total);
+	float strength = p[MUSIC_EQ] * smooth((total - 2.f) / 5.f);
+	for (int j = 0; j < 2; ++j) {
+		int b = threadIdx.x + 32 * j;
+		if (b >= BANDS)
+			continue;
+		float *correction = bands + BAND_STATE * b + 5;
+		float error = fmaxf(-8.f, fminf(8.f, diff[j] - mean));
+		float goal = strength * error * weight[j];
+		*correction += (goal - *correction) * p[MUSIC_SLEW];
+	}
+}
+
+/* Slow power statistics stabilize the spatial mask around vocal onsets. */
+static __device__ float width(float2 l, float2 r, float *s, float hz,
+			      float spacing, const float *p)
+{
+	float m = p[TRACK];
+	float ll = power(l), rr = power(r);
+	float lr = l.x * r.x + l.y * r.y;
+
+	s[0] += m * (ll - s[0]);
+	s[1] += m * (rr - s[1]);
+	s[2] += m * (lr - s[2]);
+	float coherence = s[2] * rsqrtf(s[0] * s[1] + 1.e-20f);
+	float balance = 2.f * sqrtf(ll * rr) / (ll + rr + 1.e-16f);
+	float center = smooth(coherence) * smooth(balance);
+	/* Cover the Hann main lobe even with coarse low-latency bins. */
+	float locked = p[MONO] > 0.f ?
+		smooth((hz - p[MONO] - spacing) / p[MONO]) : 1.f;
+	float safe = (1.f - center) * unit(1.f + coherence);
+
+	return locked * (1.f + (p[WIDTH] - 1.f) * safe);
+}
+
+static __device__ float gain_at(float hz, const float *row,
+				const float *bands, const float *p)
+{
+	int b = (int)row[4];
+	int next = min(BANDS - 1, max(0, b + (row[5] > 0.f ? 1 : -1)));
+	float t = fabsf(row[5]);
+	const float *s = bands + BAND_STATE * b;
+	const float *adjacent = bands + BAND_STATE * next;
+	float gain = s[1] + t * (adjacent[1] - s[1]);
+	if (p[MUSIC_EQ] > 0.f)
+		gain += s[5] + t * (adjacent[5] - s[5]);
+	float attacks = s[2] * p[TRANSIENT];
+	float crisp = smooth(hz / 3000.f);
+	float contour = smooth((hz - 1800.f) / 1500.f) *
+			smooth((10400.f - hz) / 2400.f);
+
+	/* A hot upper band loses its presence boost before adding attacks. */
+	gain += contour * (p[PRESENCE] - fmaxf(0.f, p[PRESENCE]) *
+			   1.4f * s[3]);
+	gain += 4.f * attacks * (1.f - crisp + p[SHARP] * crisp) *
+		(1.f - 0.85f * crisp * s[3]) * smooth((15000.f - hz) / 5000.f);
+	return exp2f(gain / 6.0206f) * p[INPUT];
+}
+
+extern "C" __global__ void shape(const float2 *src, float2 *out,
+				float *stats, const float *bands,
+				const float *table, const float *p, unsigned n)
+{
+	unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+	unsigned bins = n / 2 + 1;
+
+	if (i >= bins)
+		return;
+	float2 l = src[i], r = src[i + bins];
+	float hz = i * p[RATE] / n;
+	const float *row = table + 6 * i;
+
+	if (!p[BYPASS]) {
+		float spread = width(l, r, stats + 3 * i, hz, p[RATE] / n, p);
+		float g = 0.5f * gain_at(hz, row, bands, p);
+
+		l = mul(l, row[0]);
+		r = mul(r, row[1]);
+		float2 mid = mul(add(l, r), g * row[2]);
+		float2 side = mul(add(l, mul(r, -1.f)), g * row[3] * spread);
+
+		l = add(mid, side);
+		r = add(mid, mul(side, -1.f));
+	}
+	out[i] = l;
+	out[i + bins] = r;
+
+	/* The polynomial source dies before Fs/6. Even the third-order
+	 * product stays below Nyquist in the periodic analysis frame.
+	 */
+	float band = smooth((hz - 80.f) / 220.f) *
+		     smooth((0.15f * p[RATE] - hz) / (0.04f * p[RATE]));
+
+	out[i + 2 * bins] = mul(l, band);
+	out[i + 3 * bins] = mul(r, band);
+}
+
+static __device__ float excite(const float *x, unsigned i, unsigned n)
+{
+	float a = x[i] / n;
+	float prev = x[(i + n - 2) & (n - 1)] / n;
+
+	/* Difference of squares removes DC from even harmonics. */
+	return 0.25f * (a * a - prev * prev) + 0.13f * a * a * a;
+}
+
+extern "C" __global__ void synthesize(const float *time, float *overlap,
+				     float *block, const float *win,
+				     const float *p, unsigned n)
+{
+	unsigned t = blockIdx.x * blockDim.x + threadIdx.x;
+	unsigned h = n / 4;
+	unsigned c = t / h;
+	unsigned i = t % h;
+
+	if (t >= 2 * h)
+		return;
+	time += c * n;
+	overlap += c * n;
+	block += c * 2 * h;
+	for (unsigned j = 0; j < 4; ++j) {
+		unsigned k = j * h + i;
+		float s = time[k] / n;
+
+		if (!p[BYPASS] && p[EXCITE] > 0.f)
+			s += p[EXCITE] * excite(time + 2 * n, k, n);
+		/* Four shifted squared Hann windows sum to 3/2. */
+		s = s * win[k] * (2.f / 3.f);
+		if (j < 3)
+			s += overlap[k];
+		if (j)
+			overlap[k - h] = s;
+		else
+			block[i] = s;
+	}
+	block[i + h] = 0.f;
+}
+
+/* A continuous octave divider does not depend on STFT bin resolution.
+ * Track positive crossings of the bass band, rejecting out-of-range
+ * periods, and slew both pitch and amplitude between crossings.
+ */
+extern "C" __global__ void tactile(float *block, float *s,
+				  const float *p, unsigned h)
+{
+	if (p[BYPASS] || p[SUB] == 0.f)
+		return;
+	float fs = p[RATE];
+	float a = 1.f - expf(-TAU * 145.f / fs);
+	float b = 1.f - expf(-TAU * 52.f / fs);
+	float lo = s[0], band = s[1], dc = s[2], count = s[3];
+	float freq = s[4], phase = s[5], amp = s[6], level = s[7];
+
+	for (unsigned i = 0; i < h; ++i) {
+		float mid = (block[i] + block[i + 2 * h]) * 0.5f;
+		float old = band - dc;
+
+		lo += a * (mid - lo);
+		band += a * (lo - band);
+		dc += b * (band - dc);
+		count += 1.f;
+		if (old <= 0.f && band > dc) {
+			if (count >= fs / 160.f && count <= fs / 60.f)
+				freq = 0.5f * fs / count;
+			else
+				freq = 0.f;
+			count = 0.f;
+		}
+		level = fmaxf(fabsf(band - dc), level * (1.f - 35.f / fs));
+		float target = freq > 0.f && count < fs / 55.f ?
+			fminf(0.45f, fmaxf(0.f, level - 0.006f)) : 0.f;
+
+		amp += (target - amp) * (120.f / fs);
+		phase += (freq > 0.f ? freq : 45.f) / fs;
+		phase -= floorf(phase);
+		float sub = amp * p[SUB] * __sinf(TAU * phase);
+
+		block[i] += sub;
+		block[i + 2 * h] += sub;
+	}
+	s[0] = lo;
+	s[1] = band;
+	s[2] = dc;
+	s[3] = count;
+	s[4] = freq;
+	s[5] = phase;
+	s[6] = amp;
+	s[7] = level;
+}
+
+/* Uniform 2H convolution. Each thread owns its frequency in every slot. */
+extern "C" __global__ void convolve(const float2 *x, float2 *history,
+				   const float2 *ir, float2 *y,
+				   const unsigned *tick, unsigned parts,
+				   unsigned h)
+{
+	unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+	unsigned bins = h + 1;
+
+	if (i >= bins)
+		return;
+	unsigned slot = tick[1];
+	float2 l = make_float2(0.f, 0.f), r = l;
+
+	history[(2 * slot) * bins + i] = x[i];
+	history[(2 * slot + 1) * bins + i] = x[i + bins];
+	for (unsigned j = 0; j < parts; ++j) {
+		const float2 *m = ir + 4 * j * bins + i;
+		const float2 *src = history + 2 * slot * bins + i;
+		float2 a = src[0], b = src[bins];
+
+		l = add(l, add(cmul(a, m[0]), cmul(b, m[bins])));
+		r = add(r, add(cmul(a, m[2 * bins]), cmul(b, m[3 * bins])));
+		slot = slot ? slot - 1 : parts - 1;
+	}
+	y[i] = l;
+	y[i + bins] = r;
+}
+
+extern "C" __global__ void assemble(const float *block, float2 *tail,
+				   float2 *delay, const float *p, unsigned h)
+{
+	unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+
+	if (i >= h)
+		return;
+	float2 a = make_float2(block[i], block[i + 2 * h]);
+	float2 b = make_float2(block[i + h], block[i + 3 * h]);
+	float g = p[BYPASS] ? 1.f : p[OUTPUT];
+
+	delay[96 + i] = mul(add(a, tail[i]), g / (2 * h));
+	tail[i] = b;
+}
+
+static __device__ float stereo_peak(float2 v)
+{
+	return fmaxf(fabsf(v.x), fabsf(v.y));
+}
+
+/* History includes 32 guard samples before the 64-frame delayed output. */
+extern "C" __global__ void detect(const float2 *delay, const float *fir,
+				 float *peaks, unsigned h)
+{
+	unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+
+	if (i >= h + 64)
+		return;
+	float peak = stereo_peak(delay[i + 16]);
+
+	for (unsigned phase = 0; phase < 3; ++phase) {
+		float2 sum = make_float2(0.f, 0.f);
+
+		for (unsigned j = 0; j < 32; ++j)
+			sum = add(sum, mul(delay[i + 1 + j], fir[32 * phase + j]));
+		peak = fmaxf(peak, stereo_peak(sum));
+	}
+	peaks[i] = peak;
+}
+
+extern "C" __global__ void anticipate(const float *peaks, float *target,
+				     const float *p, unsigned h)
+{
+	unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+
+	if (i >= h)
+		return;
+	float peak = p[CAP];
+
+	/* Full gain reduction spans the interpolation support. */
+	for (unsigned j = 0; j < 33; ++j)
+		peak = fmaxf(peak, peaks[i + j]);
+	float reduction = 1.f - p[CAP] / peak;
+
+	for (unsigned j = 33; j < 64; ++j) {
+		float v = fmaxf(peaks[i + j], p[CAP]);
+		float g = (1.f - p[CAP] / v) * ((64 - j) / 32.f);
+
+		reduction = fmaxf(reduction, g);
+	}
+	target[i] = reduction;
+}
+
+extern "C" __global__ void release_gain(float *target, float *state,
+				       const float *p, unsigned h)
+{
+	float reduction = state[8];
+
+	for (unsigned i = 0; i < h; ++i) {
+		reduction = fmaxf(target[i], reduction * p[RECOVER]);
+		target[i] = p[BYPASS] ? 1.f : 1.f - reduction;
+	}
+	state[8] = reduction;
+}
+
+extern "C" __global__ void finish(const float2 *delay, const float *gain,
+				 float2 *out, float2 *previous,
+				 unsigned *tick, unsigned parts, unsigned h)
+{
+	unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+
+	if (i < h)
+		out[i] = mul(delay[32 + i], gain[i]);
+	if (i < 96)
+		previous[i] = delay[h + i];
+	if (!i) {
+		tick[0] = (tick[0] + 1) & 3;
+		tick[1] = tick[1] + 1 == parts ? 0 : tick[1] + 1;
+	}
+}

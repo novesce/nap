@@ -1,0 +1,293 @@
+//! Exercise the entire CUDA path with deterministic low-level signals.
+//! All comparisons exclude exactly the latency reported by the streaming API.
+
+use anyhow::{Result, ensure};
+use hound::{SampleFormat, WavSpec, WavWriter};
+use nap_core::{Engine, NapParams};
+use std::f64::consts::TAU;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const RATE: u32 = 48_000;
+const FFT: usize = 2048;
+const HOP: usize = FFT / 4;
+type Stereo = [f32; 2];
+
+fn render(params: &NapParams, input: &[Stereo]) -> Result<Vec<Stereo>> {
+    ensure!(!params.bypass);
+    let mut engine = Engine::new(params, FFT, RATE)?;
+    let latency = engine.latency_frames();
+    let len = (input.len() + latency).next_multiple_of(HOP);
+    let mut padded = input.to_vec();
+    padded.resize(len, [0.0; 2]);
+    let mut output = vec![[0.0; 2]; len];
+    let (source, _) = padded.as_chunks::<HOP>();
+    let (destination, _) = output.as_chunks_mut::<HOP>();
+    for (src, dst) in source.iter().zip(destination) {
+        engine.process_hop(src, dst)?;
+    }
+    ensure!(output.iter().flatten().all(|v| v.is_finite()));
+    Ok(output[latency..latency + input.len()].to_vec())
+}
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(label: &str) -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!("gpudap-{label}-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_matrix(path: &Path, taps: &[(usize, [f32; 4])]) -> Result<()> {
+    let spec = WavSpec {
+        sample_rate: RATE,
+        channels: 4,
+        bits_per_sample: 32,
+        sample_format: SampleFormat::Float,
+    };
+    let mut file = WavWriter::create(path, spec)?;
+    let mut position = 0;
+    for &(delay, row) in taps {
+        while position < delay {
+            for _ in 0..4 {
+                file.write_sample(0.0_f32)?;
+            }
+            position += 1;
+        }
+        for coefficient in row {
+            file.write_sample(coefficient)?;
+        }
+        position += 1;
+    }
+    file.finalize()?;
+    Ok(())
+}
+
+#[test]
+fn asymmetric_matrix_matches_direct_convolution_across_partition_boundaries() -> Result<()> {
+    let temp = TestDir::new("matrix")?;
+    let ir = temp.0.join("cross.wav");
+    // File order LL, LR, RL, RR. Distinct taps detect swapped cross paths.
+    let taps = [
+        (0, [0.8, -0.3, 0.1, 0.9]),
+        (HOP - 3, [0.2, 0.0, -0.1, -0.2]),
+        (HOP + 9, [-0.1, 0.05, 0.2, 0.1]),
+        (2 * HOP + 11, [0.0, 0.125, -0.25, 0.0]),
+    ];
+    write_matrix(&ir, &taps)?;
+    let mut params: NapParams = serde_json::from_str(r#"{"mono_bass_hz":0}"#)?;
+    params.ir = Some(ir);
+    let mut input = vec![[0.0; 2]; 12 * HOP];
+    let mut expected = input.clone();
+    for (i, frame) in input.iter_mut().take(8 * HOP).enumerate() {
+        let l = 0.09 * tone(i, 21);
+        let r = 0.06 * tone(i, 43);
+        *frame = [l, r];
+        for (delay, [ll, lr, rl, rr]) in taps {
+            expected[i + delay][0] += ll * l + rl * r;
+            expected[i + delay][1] += lr * l + rr * r;
+        }
+    }
+    let actual = render(&params, &input)?;
+    let peak_error = actual
+        .iter()
+        .flatten()
+        .zip(expected.iter().flatten())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(peak_error < 2e-6, "matrix peak error {peak_error}");
+    Ok(())
+}
+
+#[test]
+fn additive_easy_effects_ir_passes_center_and_preserves_mono_sum() -> Result<()> {
+    let temp = TestDir::new("difference")?;
+    let irs = temp.0.join("irs");
+    let output = temp.0.join("output");
+    fs::create_dir(&irs)?;
+    fs::create_dir(&output)?;
+    let preset = output.join("difference.json");
+    write_matrix(&irs.join("cue.irs"), &[(28, [0.25, -0.25, -0.25, 0.25])])?;
+    fs::write(
+        &preset,
+        r#"{"output":{"plugins_order":["convolver#7"],
+        "convolver#7":{"kernel-name":"cue","wet":0,"dry":0}}}"#,
+    )?;
+    let mut params = NapParams::load(&preset.to_string_lossy())?;
+    params.mono_bass_hz = 0.0;
+    let mut input = vec![[0.0; 2]; 8 * HOP];
+    input[100] = [0.25, 0.25];
+    input[2 * HOP - 1] = [0.2, 0.0];
+    let actual = render(&params, &input)?;
+    for (i, ([l, r], [x, y])) in actual.iter().zip(&input).enumerate() {
+        let cue = if i == 2 * HOP + 27 { 0.05 } else { 0.0 };
+        assert!(
+            (l - x - cue).abs() < 2e-6 && (r - y + cue).abs() < 2e-6,
+            "unexpected cue at {i}"
+        );
+    }
+    Ok(())
+}
+
+fn tone(frame: usize, bin: usize) -> f32 {
+    (TAU * (frame * bin) as f64 / FFT as f64).sin() as f32
+}
+
+// Coherent projection over complete cycles excludes adjacent test tones.
+fn amplitude(frames: &[Stereo], bin: usize, weights: Stereo) -> f64 {
+    let mut sine = 0.0;
+    let mut cosine = 0.0;
+    for (i, [l, r]) in frames.iter().enumerate() {
+        let value = f64::from(l * weights[0] + r * weights[1]);
+        let (s, c) = (TAU * (i * bin) as f64 / FFT as f64).sin_cos();
+        sine += value * s;
+        cosine += value * c;
+    }
+    2.0 * sine.hypot(cosine) / frames.len() as f64
+}
+
+#[test]
+fn width_leaves_center_anchored_and_folds_only_low_bass_to_mono() -> Result<()> {
+    let params = serde_json::from_str(r#"{"width":1.5,"mono_bass_hz":120}"#)?;
+    let input: Vec<_> = (0..12 * FFT)
+        .map(|i| {
+            let center = 0.125 * tone(i, 48);
+            [center + 0.12 * tone(i, 3) + 0.06 * tone(i, 100), center]
+        })
+        .collect();
+    let rendered = render(&params, &input)?;
+    let steady = &rendered[4 * FFT..10 * FFT];
+    let difference = [1.0, -1.0];
+    let sum = [0.5, 0.5];
+    assert!(amplitude(steady, 3, difference) < 1e-4);
+    assert!((amplitude(steady, 3, sum) - 0.06).abs() < 1e-4);
+    assert!(amplitude(steady, 48, difference) < 1e-4);
+    assert!((amplitude(steady, 48, sum) - 0.125).abs() < 1e-4);
+    assert!(amplitude(steady, 100, difference) > 0.072);
+    assert!((amplitude(steady, 100, sum) - 0.03).abs() < 1e-4);
+    Ok(())
+}
+
+#[test]
+fn compressor_ranges_leave_inactive_frequencies_alone() -> Result<()> {
+    let params = serde_json::from_str(
+        r#"{"compressor_bands":[
+        {"start_hz":0,"end_hz":400,"threshold_db":-35,"ratio":5,
+         "attack_ms":2,"release_ms":100,"makeup_db":0},
+        {"start_hz":3000,"end_hz":16000,"threshold_db":-45,"ratio":8,
+         "attack_ms":5,"release_ms":80,"makeup_db":0}
+    ]}"#,
+    )?;
+    let input: Vec<_> = (0..12 * FFT)
+        .map(|i| [0.1 * (tone(i, 6) + tone(i, 48) + tone(i, 312)); 2])
+        .collect();
+    let rendered = render(&params, &input)?;
+    let steady = &rendered[4 * FFT..10 * FFT];
+    let left = [1., 0.];
+    assert!(amplitude(steady, 6, left) < 0.065);
+    assert!((amplitude(steady, 48, left) - 0.1).abs() < 1e-4);
+    assert!(amplitude(steady, 312, left) < 0.03);
+    Ok(())
+}
+
+#[test]
+fn exciter_adds_in_band_harmonics_and_rejects_high_carriers() -> Result<()> {
+    let params = serde_json::from_str(r#"{"exciter":0.8}"#)?;
+    // The right carrier's third harmonic would fold to bin 716.
+    let input: Vec<_> = (0..10 * FFT)
+        .map(|i| [0.45 * tone(i, 75), 0.45 * tone(i, 444)])
+        .collect();
+    let rendered = render(&params, &input)?;
+    let steady = &rendered[3 * FFT..9 * FFT];
+    assert!(amplitude(steady, 150, [1., 0.]) > 0.003);
+    assert!(amplitude(steady, 225, [1., 0.]) > 0.0005);
+    assert!(amplitude(steady, 716, [0., 1.]) < 1e-6);
+    assert!((amplitude(steady, 444, [0., 1.]) - 0.45).abs() < 1e-5);
+    Ok(())
+}
+
+#[test]
+fn sustained_bass_generates_a_centered_sub_octave() -> Result<()> {
+    let params = serde_json::from_str(r#"{"sub_bass":0.75}"#)?;
+    // 93.75 Hz input, expected 46.875 Hz subharmonic.
+    let input: Vec<_> = (0..16 * FFT).map(|i| [0.16 * tone(i, 4); 2]).collect();
+    let rendered = render(&params, &input)?;
+    let steady = &rendered[6 * FFT..14 * FFT];
+    let sum = [0.5, 0.5];
+    let sub = amplitude(steady, 2, sum);
+    assert!((0.015..0.15).contains(&sub), "sub amplitude {sub}");
+    assert!(amplitude(steady, 2, [1.0, -1.0]) < 1e-5);
+    assert!((amplitude(steady, 4, sum) - 0.16).abs() < 0.005);
+    Ok(())
+}
+
+#[test]
+fn leveler_lifts_quiet_detail_and_controls_loud_passages() -> Result<()> {
+    let params = serde_json::from_str(r#"{"leveler":0.9,"attack_ms":5,"release_ms":40}"#)?;
+    let input: Vec<_> = (0..24 * FFT)
+        .map(|i| {
+            let gain = if i < 12 * FFT { 0.005 } else { 0.55 };
+            [gain * tone(i, 48); 2]
+        })
+        .collect();
+    let wet = render(&params, &input)?;
+    let soft = amplitude(&wet[6 * FFT..10 * FFT], 48, [1., 0.]);
+    let loud = amplitude(&wet[18 * FFT..22 * FFT], 48, [1., 0.]);
+    assert!(soft > 0.0055 && soft < 0.011, "quiet amplitude {soft}");
+    assert!(loud < 0.52 && loud > 0.24, "loud amplitude {loud}");
+    Ok(())
+}
+
+#[test]
+fn transient_boost_relaxes_on_a_held_note() -> Result<()> {
+    let params = serde_json::from_str(r#"{"transient":1,"sharpness":0.65}"#)?;
+    let input: Vec<_> = (0..16 * FFT)
+        .map(|i| {
+            if i < FFT {
+                [0.; 2]
+            } else {
+                [0.15 * tone(i, 15); 2]
+            }
+        })
+        .collect();
+    let wet = render(&params, &input)?;
+    let onset = amplitude(&wet[FFT..2 * FFT], 15, [1., 0.]);
+    let steady = amplitude(&wet[12 * FFT..15 * FFT], 15, [1., 0.]);
+    assert!(onset > 1.1 * steady, "onset {onset}, steady {steady}");
+    assert!((steady - 0.15).abs() < 1e-4);
+    Ok(())
+}
+
+#[test]
+fn sofa_impulse_reaches_both_ears_and_tracks_yaw() -> Result<()> {
+    let path = Path::new("/usr/share/libmysofa/default.sofa");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let mut params: NapParams = serde_json::from_str(r#"{"mono_bass_hz":0}"#)?;
+    params.ir = Some(path.to_owned());
+    let mut input = vec![[0.0; 2]; 4 * FFT];
+    input[HOP] = [0.1, 0.0];
+    let front = render(&params, &input)?;
+    let q = std::f32::consts::FRAC_1_SQRT_2;
+    params.orientation = [q, 0.0, 0.0, q];
+    let turned = render(&params, &input)?;
+    for ch in [0, 1] {
+        let energy = front.iter().map(|v| v[ch] * v[ch]).sum::<f32>();
+        let change = front
+            .iter()
+            .zip(&turned)
+            .map(|(a, b)| (a[ch] - b[ch]).powi(2))
+            .sum::<f32>();
+        assert!(energy > 1e-8 && change > 0.01 * energy, "SOFA channel {ch}");
+    }
+    Ok(())
+}
