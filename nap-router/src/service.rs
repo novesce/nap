@@ -185,6 +185,13 @@ impl Route {
         }
         let required = required.context("could not find NAP and hardware FL/FR ports")?;
         if !started && (self.preset != preset || changed) {
+            // Port discovery can overlap a newer GUI selection. Serialize
+            // the check and switch with the client's switch-and-save pair.
+            // The event loop will pick up any superseding settings.
+            let _settings = config::settings_lock()?;
+            if Config::read()? != *cfg {
+                return Ok(());
+            }
             switch(preset, false)?;
         }
         let repaired = audio::connect(&required)?;

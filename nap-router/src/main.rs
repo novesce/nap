@@ -127,7 +127,7 @@ fn router_running() -> Result<bool> {
     }
 }
 
-fn set_output(id: &str, cfg: &mut Config, sinks: &Sinks) -> Result<()> {
+fn set_output(id: &str, cfg: &mut Config, sinks: &Sinks, settings: std::fs::File) -> Result<()> {
     ensure!(
         id == "auto" || sinks.outputs.iter().any(|d| d.id == id),
         "stereo output {id} is unavailable. See nap-headphones --list-outputs"
@@ -136,6 +136,8 @@ fn set_output(id: &str, cfg: &mut Config, sinks: &Sinks) -> Result<()> {
     let reselect = running && id != "auto" && cfg.selected == id;
     cfg.selected = id.to_owned();
     cfg.save()?;
+    // The router needs this same lock to load the new output's preset.
+    drop(settings);
     // Re-selecting the current pin does not change the config. If the user
     // switched the desktop default away, make the existing route audible.
     if reselect
@@ -151,6 +153,7 @@ fn set_output(id: &str, cfg: &mut Config, sinks: &Sinks) -> Result<()> {
         let polls = if cold { 320 } else { 60 };
         for _ in 0..polls {
             thread::sleep(Duration::from_millis(if cold { 200 } else { 100 }));
+            ensure!(Config::read()?.selected == id, "Playback selection changed");
             if !router_running()? {
                 break;
             }
@@ -170,12 +173,11 @@ fn set_output(id: &str, cfg: &mut Config, sinks: &Sinks) -> Result<()> {
 }
 
 fn update(args: Args) -> Result<()> {
-    let lock = config::lock("settings.lock")?;
-    lock.lock()?;
+    let settings = config::settings_lock()?;
     let mut cfg = Config::read()?;
     let sinks = Sinks::read()?;
     if let Some(id) = args.set_output {
-        return set_output(&id, &mut cfg, &sinks);
+        return set_output(&id, &mut cfg, &sinks, settings);
     }
     let active = sinks.active()?;
     let old = active.map(|d| cfg.effective(&d.id).to_owned());

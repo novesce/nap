@@ -10,13 +10,28 @@ hdmi=alsa_output.pci-test.hdmi-stereo
 bt=bluez_output.00_00_00_00_00_99
 deep=apex-clarity-deep
 
+# Allow the test to hold just the daemon's port lookup while a second
+# preset is selected. The client still sees the real links and ports.
+mkdir test-bin
+cat > test-bin/pw-link <<'SH'
+#!/usr/bin/env bash
+if [[ $1 == -io && -e hold-scan ]]; then
+    touch scanning
+    for _ in {1..250}; do [[ -e hold-scan ]] || break; sleep 0.02; done
+fi
+exec "$REAL_PW_LINK" "$@"
+SH
+chmod +x test-bin/pw-link
+export REAL_PW_LINK
+REAL_PW_LINK=$(command -v pw-link)
+
 add_sink() {
     pactl load-module module-null-sink sink_name="$1" channels=2 rate=48000 \
         channel_map=front-left,front-right
 }
 start_router() {
     # Simulate a user unit that inherited an old EnvironmentFile at login.
-    NAP_DEVICE="$hdmi" NAP_PRESET=bypass "$router" >> router.log 2>&1 &
+    PATH="$PWD/test-bin:$PATH" NAP_DEVICE="$hdmi" NAP_PRESET=bypass "$router" >> router.log 2>&1 &
     service=$!
 }
 stop_router() {
@@ -186,6 +201,19 @@ await routed "$bt.2" "$bt" bypass
 "$router" --set-preset "$deep" --all
 await routed "$bt.2" "$bt" "$deep"
 jq -e --arg deep "$deep" '.overrides == {} and .preset == $deep' outputs.json > /dev/null
+
+# Simulate Next followed immediately by Previous. A stale scan must never
+# reapply Movie after the worker has already confirmed Deep.
+touch hold-scan
+"$router" --set-preset apex-movie
+await test -e scanning
+"$router" --set-preset "$deep"
+await routed "$bt.2" "$bt" "$deep"
+rm hold-scan
+for _ in {1..20}; do
+    "$exe" --status | grep -q " preset=$deep$"
+    sleep 0.02
+done
 
 kill "$pinned"
 wait "$pinned" || true

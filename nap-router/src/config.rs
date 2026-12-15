@@ -38,6 +38,12 @@ pub fn lock(filename: &str) -> Result<File> {
         .open(dir.join(filename))?)
 }
 
+pub fn settings_lock() -> Result<File> {
+    let settings = lock("settings.lock")?;
+    settings.lock()?;
+    Ok(settings)
+}
+
 fn read_text() -> Result<String> {
     let path = directory()?.join("headphones.conf");
     match fs::read_to_string(&path) {
