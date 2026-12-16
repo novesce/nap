@@ -2,7 +2,7 @@
 //! can never shift a later sample to a different point on the timeline.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -58,6 +58,7 @@ pub struct Stats {
     pub underruns: AtomicU64,
     pub overruns: AtomicU64,
     pub wrong_rate: AtomicU64,
+    pub idle: AtomicBool,
 }
 
 pub struct Realtime {
@@ -76,6 +77,7 @@ pub struct Worker {
     output: Producer<Frame>,
     active: LiveEngine,
     format: Format,
+    stats: Arc<Stats>,
 }
 
 /// Allocate all callback storage before connecting any ports.
@@ -84,7 +86,12 @@ pub fn pipeline(format: Format, engine: Box<Engine>) -> Result<(Realtime, Worker
     let capacity = (format.cycles() + 2) * MAX_QUANTUM + algorithm + format.hop();
     let (capture, input) = RingBuffer::new(capacity);
     let (output, playback) = RingBuffer::new(capacity);
-    let (active, switches) = LiveEngine::pair(engine)?;
+    let (mut active, switches) = LiveEngine::pair(engine)?;
+    if !nap_core::using_zluda() && std::env::var_os("NAP_NVIDIA_PCI").is_some_and(|v| !v.is_empty())
+    {
+        active.enable_nvidia_guard()?;
+        eprintln!("pw-nap: NVIDIA blocking sync and digital silence suppression enabled");
+    }
     let audio = Realtime {
         input: capture,
         output: playback,
@@ -100,6 +107,7 @@ pub fn pipeline(format: Format, engine: Box<Engine>) -> Result<(Realtime, Worker
         output,
         active,
         format,
+        stats: audio.stats.clone(),
     };
     Ok((audio, worker, switches))
 }
@@ -174,9 +182,20 @@ impl Worker {
             if self.input.pop_entire_slice(&mut batch).is_err() {
                 if last.elapsed() >= Duration::from_millis(100) {
                     self.active.idle()?;
+                    self.stats
+                        .idle
+                        .store(self.active.skipping_silence(), Ordering::Relaxed);
                     last = Instant::now();
                 }
-                thread::sleep(Duration::from_micros(80));
+                // Keep the normal response time during playback. While
+                // skipping zeros, poll at most one millisecond later and
+                // stay well inside a hop, even at small FFT sizes.
+                let poll = if self.active.skipping_silence() {
+                    (budget / 8).clamp(Duration::from_micros(80), Duration::from_millis(1))
+                } else {
+                    Duration::from_micros(80)
+                };
+                thread::sleep(poll);
                 continue;
             }
             // With a two-hop callback the second half isn't due until the
@@ -199,6 +218,9 @@ impl Worker {
                 *dst = frame.samples;
             }
             self.active.process_hop(&source, &mut rendered)?;
+            self.stats
+                .idle
+                .store(self.active.skipping_silence(), Ordering::Relaxed);
             let elapsed = last.elapsed();
             longest = longest.max(elapsed);
             slow += u64::from(elapsed > budget);

@@ -2,7 +2,7 @@
 [[ ${PIPEWIRE_REMOTE:-} == nap-test && $PWD == /tmp/nap-test.* &&
    $HOME == "$PWD" && $XDG_CONFIG_HOME == "$PWD/config" &&
    $PIPEWIRE_RUNTIME_DIR == "$PWD" && $PULSE_SERVER == "unix:$PWD/pulse/native" ]] || exit 2
-unset NAP_DEVICE NAP_PRESET
+unset NAP_DEVICE NAP_PRESET NAP_NVIDIA_PCI
 router=$1/nap-headphones
 virtual=pw-gpudap-sink
 speaker=alsa_output.pci-test.analog-stereo
@@ -236,3 +236,78 @@ done
 stop_router
 [[ $(pactl get-default-sink) == "$speaker" ]]
 echo "PASS auto and pinned stereo routing, live and idle DSP, saved per-device presets and hotplug"
+
+# Keep hardware faults confined to this private graph. Replay a synthetic
+# kernel journal on startup and follow new lines for the running router.
+if [[ -n ${NAP_ZLUDA_DIR:-} ]]; then return 0; fi
+export NAP_NVIDIA_PCI=0000:01:00.0
+cat > test-bin/journalctl <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+    if [[ $arg == -f || $arg == --follow ]]; then
+        touch following
+        exec tail -n +1 -f -s 0.05 kernel.log
+    fi
+done
+exec cat kernel.log
+SH
+chmod +x test-bin/journalctl
+printf '%s\n' 'NVRM: Xid (PCI:0000:02:00): 79, GPU has fallen off the bus.' \
+              'NVRM: Xid (PCI:0000:01:00): 13, Graphics Exception' > kernel.log
+guard_stopped() {
+    for _ in {1..100}; do
+        if ! kill -0 "$service" 2>/dev/null; then
+            wait "$service"
+            [[ $(pactl get-default-sink) == "$speaker" ]]
+            [[ $(pw-link -io) != *pw-gpudap* ]]
+            return 0
+        fi
+        sleep 0.1
+    done
+    cat router.log >&2
+    return 1
+}
+
+# A player feeding zeros keeps callbacks running. Switch presets while
+# silent, then mix in the reference tone and check both channels resume.
+"$router" --set-preset apex-horizon
+"${play[@]}" --property=node.name=TestPlayer /dev/zero > silent.log 2>&1 &
+player=$!
+start_router
+await test -e following
+await routed "$speaker" auto apex-horizon
+idle() { "$exe" --status | grep -q ' idle=1 '; }
+await idle
+"$router" --set-preset bypass
+await routed "$speaker" auto bypass
+"${play[@]}" --property=node.name=Resuming source.pcm > resume.log 2>&1 &
+resuming=$!
+capture "$speaker" resumed
+"$exe" --status > resumed.log
+[[ $(<resumed.log) != *' idle=1 '* ]]
+python - <<'PY'
+from array import array
+with open('resumed.pcm', 'rb') as f:
+    samples = array('f', f.read())
+assert len(samples) > 24000
+for ch, expected in enumerate([0.2, 0.1]):
+    assert abs(max(map(abs, samples[ch::2])) - expected) < 0.0001
+PY
+echo "PASS NVIDIA silent playback, preset change and stereo resume"
+
+# A matching live loss must restore the hardware route and exit cleanly
+# so Restart=on-failure cannot launch another worker against the lost GPU.
+echo 'NVRM: Xid (PCI:0000:01:00): 79, GPU has fallen off the bus.' >> kernel.log
+guard_stopped
+kill "$player" "$resuming"
+wait "$player" "$resuming" || true
+
+# A fresh login in that same boot must stop before invoking the engine.
+cp "$router" test-bin/nap-headphones
+router=$PWD/test-bin/nap-headphones
+printf '%s\n' '#!/usr/bin/env bash' 'touch unexpected-worker' 'exit 1' > test-bin/pw-nap
+chmod +x test-bin/pw-nap
+start_router
+guard_stopped
+[[ ! -e unexpected-worker ]]
+echo "PASS NVIDIA Xid filtering, live route release and same-boot restart protection"

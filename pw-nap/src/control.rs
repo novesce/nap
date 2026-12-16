@@ -150,13 +150,18 @@ impl Service {
         } else {
             ""
         };
+        let idle = if stats.idle.load(Ordering::Relaxed) {
+            "idle=1 "
+        } else {
+            ""
+        };
         let backend = if nap_core::using_zluda() {
             "backend=zluda "
         } else {
             ""
         };
         format!(
-            "rate={} quantum={quantum} latency_frames={latency} frames={} underruns={} overruns={} {transition}{backend}preset={}",
+            "rate={} quantum={quantum} latency_frames={latency} frames={} underruns={} overruns={} {transition}{idle}{backend}preset={}",
             self.format.rate,
             stats.frames.load(Ordering::Relaxed),
             stats.underruns.load(Ordering::Relaxed),

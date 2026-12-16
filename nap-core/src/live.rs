@@ -1,5 +1,5 @@
 //! Atomic transfers of complete graphs between a control and an audio worker.
-use crate::{Engine, NapParams};
+use crate::{Engine, NapParams, using_zluda};
 use anyhow::{Result, ensure};
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -19,6 +19,26 @@ pub struct LiveEngine {
     next: Option<Box<Engine>>,
     scratch: Vec<[f32; 2]>,
     progress: usize,
+    quiet_frames: Option<usize>,
+}
+
+impl NapParams {
+    // Limit skipping to static processing with short, built-in tails. A
+    // generated sub oscillator must keep its phase, and a user impulse or
+    // slow adaptive envelope can still have history after a long pause.
+    pub(crate) fn can_idle(&self) -> bool {
+        self.bypass
+            || (self.static_contour
+                && self.ir.is_none()
+                && self.sub_bass == 0.
+                && self.leveler == 0.
+                && self.transient == 0.
+                && self.music_eq == 0.
+                && self.bass_headroom == 0.
+                && self.compressor_bands.is_empty()
+                && self.compressor_ratio == 1.
+                && self.limiter_release_ms <= 100.)
+    }
 }
 
 impl PresetSender {
@@ -44,6 +64,8 @@ impl PresetSender {
         };
         if !spare.pipe.load(&spare.stream, p, spare.rate)? {
             **spare = Engine::new(p, spare.hop * 4, spare.rate)?;
+        } else {
+            spare.can_idle = p.can_idle();
         }
         if let Some(engine) = self.spare.take() {
             ensure!(self.install.push(engine).is_ok(), "Preset queue full");
@@ -72,9 +94,28 @@ impl LiveEngine {
                 next: None,
                 scratch,
                 progress: 0,
+                quiet_frames: None,
             },
             controller,
         ))
+    }
+
+    /// Keep the native CUDA context and both graphs resident. Sleep the
+    /// submitting thread at completion fences and skip settled digital silence.
+    /// Opt in once at startup, before handing the engine to the worker.
+    pub fn enable_nvidia_guard(&mut self) -> Result<()> {
+        ensure!(!using_zluda(), "NVIDIA guard requires native CUDA");
+        self.active.stream.context().set_blocking_synchronize()?;
+        self.quiet_frames = Some(0);
+        Ok(())
+    }
+
+    /// Whether the last full hop was supplied without a CUDA submission.
+    pub fn skipping_silence(&self) -> bool {
+        // Render at least five complete seconds of tails before skipping
+        // the first full silent hop. This also handles fractional hop counts.
+        self.quiet_frames
+            .is_some_and(|n| n >= 5 * self.active.rate as usize + self.active.hop)
     }
 
     fn accept(&mut self) {
@@ -87,6 +128,9 @@ impl LiveEngine {
     fn commit(&mut self) -> Result<()> {
         if let Some(candidate) = self.next.take() {
             let old = std::mem::replace(&mut self.active, candidate);
+            if let Some(frames) = &mut self.quiet_frames {
+                *frames = 0;
+            }
             ensure!(self.retire.push(old).is_ok(), "Retirement queue full");
         }
         Ok(())
@@ -101,6 +145,22 @@ impl LiveEngine {
     /// Wait for an aligned output from the new graph, then fade over 10 ms.
     pub fn process_hop(&mut self, src: &[[f32; 2]], out: &mut [[f32; 2]]) -> Result<()> {
         self.accept();
+        if let Some(frames) = &mut self.quiet_frames {
+            if self.next.is_none()
+                && self.active.can_idle
+                && src.len() == self.active.hop
+                && out.len() == self.active.hop
+                && src.as_flattened().iter().all(|&s| s == 0.)
+            {
+                *frames = frames.saturating_add(src.len());
+                if self.skipping_silence() {
+                    out.fill([0.; 2]);
+                    return Ok(());
+                }
+            } else {
+                *frames = 0;
+            }
+        }
         self.active.process(src, out, false)?;
         let Some(next) = &mut self.next else {
             return Ok(());

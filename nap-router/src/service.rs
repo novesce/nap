@@ -1,3 +1,5 @@
+mod nvidia;
+
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +21,7 @@ extern "C" fn stop(_: libc::c_int) {
 }
 
 fn stopping() -> bool {
-    STOP.load(Ordering::Relaxed)
+    STOP.load(Ordering::Relaxed) || nvidia::lost()
 }
 
 struct Process(Child);
@@ -137,6 +139,9 @@ impl Route {
         let changed = self.sink != out.sink || self.history.first() != Some(&out.id);
         let started = self.child.is_none();
         if started {
+            if stopping() {
+                return Ok(());
+            }
             ensure!(
                 !sinks.virtual_present,
                 "NAP Output already exists. Stop the other instance first."
@@ -230,8 +235,30 @@ pub fn serve() -> Result<()> {
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
         libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
     }
-    let (_subscription, events) = subscribe()?;
+    let guard = nvidia::Guard::start()?;
+    if stopping() {
+        return Ok(());
+    }
     let mut route = Route::default();
+    let result = serve_route(&mut route);
+    // A worker can exit a few milliseconds before the journal follower
+    // notices the driver error. Check again before reporting a failure.
+    if result.is_err()
+        && !stopping()
+        && let Some(guard) = guard.as_ref()
+    {
+        guard.check_boot();
+    }
+    if !route.sink.is_empty() && audio::default_sink().as_deref().is_ok_and(|d| d == VIRTUAL) {
+        let _ = run("pactl", &["set-default-sink", &route.sink]);
+    }
+    // The user unit has Restart=on-failure. Don't create new CUDA contexts
+    // on a device the kernel has already lost.
+    if nvidia::lost() { Ok(()) } else { result }
+}
+
+fn serve_route(route: &mut Route) -> Result<()> {
+    let (_subscription, events) = subscribe()?;
     let mut cfg = Config::read()?;
     let mut selection_changed = false;
     while !stopping() {
@@ -258,9 +285,6 @@ pub fn serve() -> Result<()> {
                 break;
             }
         }
-    }
-    if !route.sink.is_empty() && audio::default_sink().as_deref().is_ok_and(|d| d == VIRTUAL) {
-        let _ = run("pactl", &["set-default-sink", &route.sink]);
     }
     Ok(())
 }

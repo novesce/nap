@@ -286,6 +286,35 @@ playback. With Bluetooth, pause playback and test the SBC profile before
 returning to AAC. Check the volume before resuming. GPU counters cannot
 confirm Bluetooth delivery.
 
+### Optional NVIDIA laptop protection
+
+To keep using native CUDA on battery and AC, select **NVIDIA · CUDA**.
+For laptops with intermittent GPU disconnects, you can also enable the
+following safeguards in the desktop service.
+
+1. Find the NVIDIA GPU used by CUDA device 0 with `lspci -D`. On a
+   multi-GPU system, check which device is visible to the service.
+2. Add `NAP_NVIDIA_PCI=0000:01:00.0` to `~/.config/nap/gpu.conf`, replacing
+   the example with that GPU's full PCI address. The address identifies
+   which driver errors to watch. It does not change CUDA device ordering.
+3. Pause playback and restart the user unit with
+   `systemctl --user restart pw-nap.service`. For an older installation use
+   `pw-gpudap.service`. Remove the line and restart to disable protection.
+
+The CUDA worker uses blocking synchronization and keeps its graphs loaded.
+Apex, Apex Horizon and bypass skip GPU submissions after five seconds of
+exact digital silence. `pw-nap --status` shows `idle=1` while this happens.
+The first nonzero sample resumes processing. Presets with a sub oscillator,
+external impulse response or slow adaptive processing continue running.
+
+The router needs `journalctl` and permission to read the kernel journal
+for fault detection. It checks the current boot and watches for NVIDIA
+Xid 79 or Xid 154 requesting an OS reboot on the specified GPU. On a match
+it releases the virtual output, attempts to restore the hardware route and
+exits cleanly so systemd won't keep restarting CUDA on a lost device.
+Detection depends on those messages being available. This cannot repair a
+PCIe fault or guarantee recovery from a kernel hang. NAP leaves firmware,
+clocks and system power services alone. ZLUDA ignores this option.
 
 ## Presets
 

@@ -47,6 +47,7 @@ pub struct Engine {
     events: [CudaEvent; 4],
     hop: usize,
     rate: u32,
+    can_idle: bool,
 }
 
 fn pinned(ctx: &Arc<CudaContext>, length: usize) -> Result<PinnedHostSlice<f32>> {
@@ -119,6 +120,7 @@ impl Engine {
             events,
             hop,
             rate: sample_rate,
+            can_idle: params.can_idle(),
         };
         engine.run(true)?;
         engine.run(false)?;

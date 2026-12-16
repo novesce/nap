@@ -46,3 +46,48 @@ fn rejection_fade_reuse_and_idle_switch_preserve_alignment() -> Result<()> {
     sender.enqueue(&quiet)?;
     Ok(())
 }
+
+#[test]
+fn nvidia_silence_preserves_apex_tails_and_quiet_resume() -> Result<()> {
+    let silent = [[0.; 2]; 512];
+    let mut impulse = silent;
+    impulse[511] = [0.55, -0.4];
+    let mut quiet = silent;
+    quiet[0] = [1e-7, -2e-7];
+    let mut expected = silent;
+    let mut actual = silent;
+    for preset in ["apex", "apex-horizon"] {
+        let params = NapParams::load(preset)?;
+        let make = || LiveEngine::pair(Box::new(Engine::new(&params, 2048, 48000)?));
+        let (mut full, _control) = make()?;
+        let (mut guarded, mut control) = make()?;
+        guarded.enable_nvidia_guard()?;
+        let mut resumed = false;
+        for i in 0..530 {
+            let input = match i {
+                0 => &impulse,
+                514 => &quiet,
+                _ => &silent,
+            };
+            full.process_hop(input, &mut expected)?;
+            guarded.process_hop(input, &mut actual)?;
+            assert_eq!(guarded.skipping_silence(), (470..514).contains(&i));
+            for (a, b) in actual.as_flattened().iter().zip(expected.as_flattened()) {
+                assert!((a - b).abs() < 1e-9, "{preset} hop {i}: {a} vs {b}");
+                resumed |= i >= 514 && a.abs() > 1e-8;
+            }
+        }
+        assert!(resumed);
+        // Reusing the spare must not inherit the previous preset's policy.
+        control.enqueue(&NapParams {
+            sub_bass: 0.2,
+            ..params
+        })?;
+        guarded.idle()?;
+        for _ in 0..500 {
+            guarded.process_hop(&silent, &mut actual)?;
+            assert!(!guarded.skipping_silence());
+        }
+    }
+    Ok(())
+}
