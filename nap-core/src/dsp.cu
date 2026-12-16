@@ -8,7 +8,8 @@ enum control {
 	RATE, BYPASS, INPUT, OUTPUT, WIDTH, MONO, TRANSIENT, SHARP,
 	SUB, LEVEL, EXCITE, PRESENCE, CAP, RECOVER, TRACK,
 	MUSIC_EQ, MUSIC_TRACK, MUSIC_SLEW, BASS_RESERVE, BASS_RELEASE, DETAIL,
-	EQ_PERSISTENCE, ACTIVITY_TRACK, DIALOGUE, CLARITY, OADEC_SCENE, DYNAMICS,
+	EQ_PERSISTENCE, ACTIVITY_TRACK, DIALOGUE, CLARITY, OADEC_SCENE,
+	STATIC_CONTOUR, HOLD, DYNAMICS,
 };
 
 enum { BAND_STATE = 7, BAND_CONTROLS = 7 };
@@ -93,11 +94,21 @@ extern "C" __global__ void measure(const float2 *spec, float *bands,
 	s[0] += (rms - s[0]) * p[TRACK];
 	s[1] += (gain - s[1]) * (gain < s[1] ? row[2] : row[3]);
 	s[2] = onset;
-	s[3] = unit((db + 45.f) / 26.f);
-	if (p[MUSIC_EQ] > 0.f || p[CLARITY] > 0.f)
+	s[3] = p[STATIC_CONTOUR] ? 0.5f : unit((db + 45.f) / 26.f);
+	if (p[MUSIC_EQ] > 0.f || (p[CLARITY] > 0.f && !p[STATIC_CONTOUR]))
 		s[4] += (rms * rms - s[4]) * p[MUSIC_TRACK];
 	if (p[EQ_PERSISTENCE] > 0.f)
 		s[6] += (smooth((db + 65.f) / 18.f) - s[6]) * p[ACTIVITY_TRACK];
+}
+
+static __device__ float clarity_curve(float hz, float clarity, float hot)
+{
+	float upper = smooth((hz - 2000.f) / 3700.f);
+	float air = smooth((hz - 900.f) / 1800.f) *
+		    smooth((15000.f - hz) / 4500.f);
+	float lift = clarity * (7.6f - 2.5f * hot);
+	return lift * smooth((hz - 165.f) / 230.f) * (1.f - 0.52f * upper)
+	       + 2.5f * clarity * (1.f - hot) * air;
 }
 
 /* A single warp estimates the track's spectral balance. Weight by activity,
@@ -107,6 +118,15 @@ extern "C" __global__ void music_balance(float *bands, const float *p)
 {
 	if (p[MUSIC_EQ] == 0.f && p[CLARITY] == 0.f)
 		return;
+	/* Keep the settled contour of a full mix at all listening levels.
+	 * Avoid the initial gain ramp and any history from a louder passage. */
+	if (p[STATIC_CONTOUR] && p[MUSIC_EQ] == 0.f) {
+		for (int b = threadIdx.x; b < BANDS; b += 32) {
+			float hz = p[DYNAMICS + BAND_CONTROLS * b + 5];
+			bands[BAND_STATE * b + 5] = clarity_curve(hz, p[CLARITY], 1.f);
+		}
+		return;
+	}
 	float diff[2] = {}, weight[2] = {};
 	float total = 0.f, sum = 0.f, energy = 0.f;
 	for (int j = 0; j < 2; ++j) {
@@ -139,8 +159,8 @@ extern "C" __global__ void music_balance(float *bands, const float *p)
 	float strength = p[MUSIC_EQ] * smooth((total - 2.f) / 5.f);
 	/* Measure the sustained mid/treble spectrum before EQ. A kick alone
 	 * must not duck the vocals. Back off on already forward mixes. */
-	float hot = smooth((10.f * log10f(energy + 1.e-14f) + 39.f) / 15.f);
-	float lift = p[CLARITY] * (7.6f - 2.5f * hot);
+	float hot = p[STATIC_CONTOUR] ? 1.f :
+		smooth((10.f * log10f(energy + 1.e-14f) + 39.f) / 15.f);
 	for (int j = 0; j < 2; ++j) {
 		int b = threadIdx.x + 32 * j;
 		if (b >= BANDS)
@@ -149,11 +169,7 @@ extern "C" __global__ void music_balance(float *bands, const float *p)
 		float error = fmaxf(-8.f, fminf(8.f, diff[j] - mean));
 		float goal = strength * error * weight[j];
 		float hz = p[DYNAMICS + BAND_CONTROLS * b + 5];
-		float upper = smooth((hz - 2000.f) / 3700.f);
-		float air = smooth((hz - 900.f) / 1800.f) *
-			    smooth((15000.f - hz) / 4500.f);
-		goal += lift * smooth((hz - 165.f) / 230.f) * (1.f - 0.52f * upper)
-			+ 2.5f * p[CLARITY] * (1.f - hot) * air;
+		goal += clarity_curve(hz, p[CLARITY], hot);
 		*correction += (goal - *correction) * p[MUSIC_SLEW];
 	}
 }
@@ -188,8 +204,9 @@ static __device__ float width(float2 l, float2 r, float *s, float hz,
 			     smooth((0.42f - share) / 0.25f);
 		float range = smooth((hz - 280.f) / 450.f) *
 			      smooth((9700.f - hz) / 3100.f);
-		factor += 0.23f * p[DETAIL] * mask * range *
-			  smooth(sum * spacing * spacing / (p[RATE] * p[RATE] * 1.e-6f));
+		float active = p[STATIC_CONTOUR] ? 1.f :
+			smooth(sum * spacing * spacing / (p[RATE] * p[RATE] * 1.e-6f));
+		factor += 0.23f * p[DETAIL] * mask * range * active;
 	}
 	if (p[CLARITY] > 0.f) {
 		/* Expand existing midrange differences. Taper on negative
@@ -555,12 +572,21 @@ extern "C" __global__ void release_gain(float *target, float *state,
 				       const float *p, unsigned h)
 {
 	float reduction = state[8];
+	float held = state[10];
 
 	for (unsigned i = 0; i < h; ++i) {
-		reduction = fmaxf(target[i], reduction * p[RECOVER]);
+		/* When the safety limiter is active, keep a bass waveform's
+		 * peaks from driving the release twice a cycle. Ignore tiny
+		 * peak differences due to the fractional sampling phase. */
+		if (p[HOLD] > 0.f && target[i] > 0.f && target[i] >= reduction - 0.0001f)
+			held = p[HOLD];
+		else
+			held = fmaxf(0.f, held - 1.f);
+		reduction = fmaxf(target[i], held > 0.f ? reduction : reduction * p[RECOVER]);
 		target[i] = p[BYPASS] ? 1.f : 1.f - reduction;
 	}
 	state[8] = reduction;
+	state[10] = held;
 }
 
 extern "C" __global__ void finish(const float2 *delay, const float *gain,

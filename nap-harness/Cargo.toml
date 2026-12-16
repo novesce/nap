@@ -1,5 +1,6 @@
 [package]
 name = "nap-harness"
+default-run = "nap-harness"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

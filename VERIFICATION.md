@@ -8,6 +8,68 @@ driver 620.85.02 · CUDA 13.5 · PipeWire 1.6.12 · Rust 1.100.1
 9.33 ms had dropouts.** Use the default for music. The reported delays
 exclude Bluetooth, DAC buffering and the acoustics of the headphones.
 
+## Apex dynamics and distortion
+
+16 December 2026 · CUDA · 48 kHz · 2,048-point FFT · 512-frame hop
+
+The Rust `nap-dynamics` harness renders through the same GPU engine as
+the live filter. It fits tones and measures the remaining signal in
+double precision on the host. The baseline uses the original presets
+from `ba48735`. Each tone plays for two seconds at each peak level
+(−36, −24, −12 and −6 dBFS). The analysis window spans 1.0–1.8 seconds
+of each step, covering 75 whole hops and an integer number of cycles.
+
+| Measurement | Apex before | Apex now | Horizon before | Horizon now |
+|---|---:|---:|---:|---:|
+| Loss of 30 dB contrast at 80 Hz | 4.91 dB | <0.01 dB | 7.38 dB | <0.01 dB |
+| Loss at 1 kHz | 1.49 dB | <0.01 dB | 7.37 dB | <0.01 dB |
+| Loss at 3.3 kHz | 2.16 dB | <0.01 dB | 4.26 dB | <0.01 dB |
+| 80 Hz residual at −6 dBFS | −20.2 dB | −66.7 dB | −20.6 dB | −60.2 dB |
+| 1 kHz residual at −6 dBFS | −54.8 dB | −114.9 dB | −43.4 dB | −121.1 dB |
+| 3.3 kHz residual at −6 dBFS | −45.1 dB | −131.6 dB | −37.2 dB | −124.8 dB |
+| Highest true peak including stress signal | −1.74 dBTP | −3.05 dBTP | −1.24 dBTP | −1.29 dBTP |
+
+Residual is the RMS of everything left after removing the fitted sine
+relative to that sine. It includes nonharmonic artifacts and any
+deliberately added harmonics. The harness also measures harmonics 2–5
+separately, a three-tone stereo signal and intermodulation around 7 kHz
+with 60 Hz bass at four times the amplitude. A final phase-offset peak
+stress signal reaches +3.13 dBTP before processing. The limiter remains
+active for overloads. These are digital measurements. The source codec,
+Bluetooth link, transducers and listening preferences can change what
+you hear.
+
+The separate 24-second music probe shows the tradeoff in playback level.
+
+| Music section | Apex before | Apex now | Horizon before | Horizon now |
+|---|---:|---:|---:|---:|
+| Loudness (LUFS) | −11.88 | −16.31 | −7.95 | −14.33 |
+| Crest factor (dB) | 10.86 | 14.06 | 8.18 | 14.34 |
+| Left sweep separation (dB) | 25.68 | 25.64 | 21.05 | 20.99 |
+| Center drop during bass bursts (dB) | 0.13 | <0.01 | 0.63 | <0.01 |
+
+With loudness matched, the 350 Hz–4 kHz side-to-mid ratio changed by
++0.46 dB for Apex and +0.33 dB for Horizon. The 30–80 Hz band changed
+by +0.01 dB and +0.65 dB respectively. Removing the generated sub-octave
+also reduced 20–40 Hz energy on this probe by about 8 dB. A separate
+1.5 kHz stereo fixture checks side-to-mid ratios of 0.259 and 0.445 at
+both listening levels. A private 30-second PipeWire run switched from
+Apex to Horizon, bypass and back to Apex with 3,136 frames of delay on
+both channels and zero xruns.
+
+```bash
+cargo build --release --locked -p nap-harness
+mkdir -p bench
+target/release/nap-harness --generate-probe -o bench/probe.wav
+for name in apex apex-horizon; do
+    git show "ba48735:presets/$name.json" > "bench/old-$name.json"
+    target/release/nap-dynamics --preset "$name" --baseline "bench/old-$name.json"
+    target/release/nap-harness bench/probe.wav --preset "bench/old-$name.json" -o "bench/old-$name.wav"
+    target/release/nap-harness bench/probe.wav --preset "$name" --probe --reference "bench/old-$name.wav" -o "bench/new-$name.wav"
+done
+NAP_TEST_DYNAMICS=1 pw-nap/tests/pipewire.sh
+```
+
 ## Local Atmos files
 
 The [standalone renderer](README.md#local-atmos-files) passed a clean
@@ -61,7 +123,7 @@ cargo test --release --locked -p nap-atmos -- --ignored --nocapture
 At 48 kHz with a 2,048-point FFT, the music section of the same
 24-second probe gave the following results before loudness matching.
 
-| Measurement | Bypass | Apex Reference | Apex Horizon |
+| Measurement | Bypass | Apex Reference | Original Apex Horizon |
 |---|---:|---:|---:|
 | Integrated loudness | −15.72 LUFS | −17.72 LUFS | −7.95 LUFS |
 | True peak | −1.39 dBTP | −3.35 dBTP | −1.20 dBTP |
@@ -89,6 +151,9 @@ target/release/nap-harness bench/probe.wav --preset apex-reference \
 ```
 
 ## Apex Horizon
+
+This original comparison predates the [dynamics update](#apex-dynamics-and-distortion).
+Running the commands below now measures the updated preset.
 
 The 48 kHz probe compared Horizon with Apex Clarity Deep on the RTX 5050
 at the default 2,048-point FFT. Both used identical input and output trims.
@@ -280,6 +345,9 @@ The matching Deep readings show that the switch back restored the original
 stereo balance. This test checks digital playback before Bluetooth encoding.
 
 ## NAP Apex
+
+These results use the original preset. See [Apex dynamics and distortion](#apex-dynamics-and-distortion)
+for the current version.
 
 Two 48 kHz tests mixed quiet center and stereo tones at 1,677 and 3,929 Hz
 with centered bass. Each test used 12 cases. The first varied the frequency

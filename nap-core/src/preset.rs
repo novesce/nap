@@ -81,6 +81,8 @@ pub struct NapParams {
     pub dialogue: f32,
     /// Level-dependent midrange and stereo detail lift, 0 to 1.
     pub clarity: f32,
+    /// Hold the clarity, presence and stereo detail contours independent of level.
+    pub static_contour: bool,
     /// Default gain reduction time constant in milliseconds.
     pub attack_ms: f32,
     /// Default gain recovery time constant in milliseconds.
@@ -101,6 +103,8 @@ pub struct NapParams {
     pub ceiling_db: f32,
     /// Limiter recovery time constant in milliseconds.
     pub limiter_release_ms: f32,
+    /// Time to hold reduction after a peak, before exponential recovery.
+    pub limiter_hold_ms: f32,
     /// Early reflection intensity, 0 to 1.
     pub room: f32,
     /// Optional azimuth for the side-only headphone timing cue.
@@ -142,6 +146,7 @@ fn neutral() -> NapParams {
         spatial_detail: 0.0,
         dialogue: 0.0,
         clarity: 0.0,
+        static_contour: false,
         attack_ms: 10.0,
         release_ms: 150.0,
         compressor_threshold_db: -2.5,
@@ -152,6 +157,7 @@ fn neutral() -> NapParams {
         presence_db: 0.0,
         ceiling_db: -1.0,
         limiter_release_ms: 50.0,
+        limiter_hold_ms: 0.0,
         room: 0.0,
         headphone_angle_deg: None,
         tactile_spatial: false,
@@ -303,6 +309,7 @@ impl NapParams {
         checked("presence_db", self.presence_db, -12.0, 12.0)?;
         checked("ceiling_db", self.ceiling_db, -60.0, -1.0)?;
         checked("limiter_release_ms", self.limiter_release_ms, 0.1, 10000.0)?;
+        checked("limiter_hold_ms", self.limiter_hold_ms, 0.0, 100.0)?;
         checked("distance_m", self.distance_m, 0.1, 100.0)?;
         ensure!(
             self.ir.is_none() || (!self.tactile_spatial && self.oadec_scene == 0.),
@@ -901,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    fn horizon_is_an_opt_in_scene_on_top_of_deep() -> Result<()> {
+    fn horizon_shares_deep_eq_and_keeps_its_own_scene_and_dynamics() -> Result<()> {
         let paths = PresetPaths::default();
         let deep = paths.load("apex-clarity-deep")?;
         let mut horizon = paths.load("apex-horizon")?;
@@ -917,9 +924,25 @@ mod tests {
         }
         let external: NapParams = serde_json::from_str(r#"{"oadec_scene":0.5,"ir":"head.sofa"}"#)?;
         assert!(external.validate().is_err());
-        horizon.oadec_scene = 0.;
-        horizon.name.clone_from(&deep.name);
-        assert_eq!(deep, horizon);
+        assert_eq!(deep.eq, horizon.eq);
+        assert_eq!(deep.width, horizon.width);
+        assert_eq!(deep.clarity, horizon.clarity);
+        assert_eq!(deep.spatial_detail, horizon.spatial_detail);
+        assert_eq!(deep.ir_mix, horizon.ir_mix);
+        assert!(!deep.static_contour && deep.limiter_hold_ms == 0.);
+        for mut p in [paths.load("apex")?, paths.load("apex-horizon")?] {
+            assert!(p.static_contour && p.tactile_spatial && p.limiter_hold_ms > 0.);
+            assert_eq!(
+                (p.leveler, p.transient, p.exciter, p.sub_bass),
+                (0., 0., 0., 0.)
+            );
+            assert!(p.compressor_bands.is_empty() && p.compressor_ratio == 1.);
+            assert_eq!((p.music_eq, p.bass_headroom), (0., 0.));
+            for hold in [-0.01, 101., f32::NAN] {
+                p.limiter_hold_ms = hold;
+                assert!(p.validate().is_err());
+            }
+        }
         Ok(())
     }
 

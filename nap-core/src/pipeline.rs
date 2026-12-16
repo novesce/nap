@@ -96,7 +96,7 @@ impl Pipeline {
             stft: CudaFft::plan_1d(n as i32, CUFFT_R2C, 2, s.clone())?,
             istft: CudaFft::plan_1d(n as i32, CUFFT_C2R, 4, s.clone())?,
             block: s.alloc_zeros(4 * h)?,
-            state: s.alloc_zeros(10)?,
+            state: s.alloc_zeros(11)?,
             ir: s.clone_htod(&ir)?,
             past: s.alloc_zeros(parts as usize * 2 * (h + 1))?,
             freq: s.alloc_zeros(2 * (h + 1))?,
@@ -293,7 +293,7 @@ impl Pipeline {
         let finish = self.module.load_function("finish")?;
         // SAFETY: 96 guard frames accommodate all 32 FIR taps for H+64
         // peaks. H targets each read 64 peaks. A single thread updates the
-        // release state. Finish writes exactly H pairs and saves 96 frames.
+        // release and hold state (8, 10). Finish writes exactly H pairs and saves 96 frames.
         unsafe {
             s.launch_builder(&detect)
                 .arg(&self.delay)

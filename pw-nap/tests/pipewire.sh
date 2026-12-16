@@ -5,8 +5,9 @@
 # pactl, pacat, parec, Python 3 and timeout on the same private graph.
 # NAP_TEST_ROUTER=1 exercises the desktop service with simulated devices.
 # NAP_TEST_MODES=1 exercises Deep, Apex Movie, bypass and Apex Voice at 48 kHz.
+# NAP_TEST_DYNAMICS=1 exercises Apex, Apex Horizon, bypass and Apex.
 set -euo pipefail
-if [[ ${NAP_TEST_ROUTER:-0} == 1 || ${NAP_TEST_MODES:-0} == 1 ]]; then
+if [[ ${NAP_TEST_ROUTER:-0} == 1 || ${NAP_TEST_MODES:-0} == 1 || ${NAP_TEST_DYNAMICS:-0} == 1 ]]; then
     export NAP_QUANTUM=512
 fi
 export NAP_QUANTUM=${NAP_QUANTUM:-128}
@@ -81,6 +82,10 @@ if [[ ${NAP_TEST_MODES:-0} == 1 ]]; then
     initial=apex-clarity-deep
     middle=apex-movie
     final=apex-voice
+elif [[ ${NAP_TEST_DYNAMICS:-0} == 1 ]]; then
+    initial=apex
+    middle=apex-horizon
+    final=apex
 fi
 "$exe" --preset "$initial" --fft-size "$FFT" --quantum "$NAP_QUANTUM" > filter.log 2>&1 &
 filter=$!

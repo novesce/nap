@@ -23,7 +23,7 @@ for flag in "$@"; do
     esac
 done
 
-commands=(pw-nap nap-harness nap-tune nap-headphones nap-atmos)
+commands=(pw-nap nap-harness nap-dynamics nap-tune nap-headphones nap-atmos)
 options=()
 if [[ $gui == yes ]]; then
     commands+=(nap-gui)

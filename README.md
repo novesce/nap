@@ -292,14 +292,14 @@ confirm Bluetooth delivery.
 | ID | Tuning |
 |---|---|
 | [`apex-clarity-deep`](presets/apex-clarity-deep.json) | Music. Adaptive midrange, stereo detail, deep kick and Tactile Spatial. Desktop default. |
-| [`apex-horizon`](presets/apex-horizon.json) | Headphone music. Deep with an oadec virtual speaker scene and less spill on hard pans. |
+| [`apex-horizon`](presets/apex-horizon.json) | Headphone music. Fixed midrange clarity, deep bass and a binaural scene with less spill on hard pans. |
 | [`apex-reference`](presets/apex-reference.json) | Slightly warm stereo for headphones or speakers. Preserves the original panning and stereo bass. |
 | [`apex-movie`](presets/apex-movie.json) | Films. Centered dialogue, wider effects and tactile sub-bass. |
 | [`apex-voice`](presets/apex-voice.json) | Speech. Strongest center focus, level control and extra bass weight. |
 | [`movie`](presets/movie.json) | Samsung Movie-inspired balance with moderate dialogue focus and wide effects. |
 | [`voice`](presets/voice.json) | Samsung Voice-inspired balance with reduced rumble and steadier speech levels. |
 | [`apex-clarity-deep-original`](presets/apex-clarity-deep-original.json) | The previous Deep tuning, saved for comparison. |
-| [`apex`](presets/apex.json) | Music + Tactile Spatial with steadier quiet parts during heavy bass and selective stereo lift. |
+| [`apex`](presets/apex.json) | Tactile bass EQ, selective stereo detail and wide dynamics. |
 | `samsung-music-tactile` | Music-inspired adaptive EQ, strong bass and the built-in spatial response. |
 | `tactile-spatial-balanced` | Focused bass, transient shaping and lightweight stereo cues. Standalone CLI default. |
 | `dap-music` | Gentle bass shelf with modest stereo widening. |
@@ -331,7 +331,8 @@ For stereo music, choose your headphones under **Preset scope**, then
 select **Apex Horizon**. It sits directly after **Apex Clarity Deep**.
 Use the previous and next buttons on the same passage to compare them.
 Try a centered singer with instruments panned far left and right.
-Both presets have the same static EQ, bass processing and limiter settings.
+They share a bass EQ and stereo width. Horizon keeps the midrange lift
+steady as the music gets louder and leaves more headroom for peaks.
 
 Horizon sends the difference between the stereo channels through
 [oadec-render](https://github.com/blast1see/oadec/tree/9592dc198e078647ff8e9ea0c5ed90c45185571d/crates/oadec-render).
@@ -364,10 +365,31 @@ Bluetooth output. The Apex versions add bass synthesis and increase center
 focus. The [comparison results](VERIFICATION.md#samsung-reference-comparison)
 explain what was measured and where the profiles differ.
 
-The original `apex` keeps the bass EQ, sub-octave synthesis and headphone response of
-Samsung Music + Tactile Spatial. It trades a little attack on loud kicks
-for less of a dip in quiet parts of the mix. The following CUDA controls accept
-values from 0 to 1 and default to zero when omitted.
+**Apex** and **Apex Horizon** preserve their original EQ curves, centered
+vocals and stereo detail. Both leave quiet and loud passages farther apart.
+They use the bass already in the recording. Sub-octave synthesis, harmonic
+excitation, transient enhancement, band compression, automatic leveling
+and adaptive EQ are off. The safety limiter can still reduce a loud peak.
+The two presets can sound quieter than older versions. Compare them at a
+similar listening level. Other built-in presets keep their original dynamics.
+
+In a custom JSON preset, `static_contour: true` fixes how much the clarity,
+presence and stereo detail curves depend on level. The stereo processor
+still reacts to panning. `limiter_hold_ms` sets the delay before gain
+recovers after a peak (0–100 ms, default 0). Both presets use an 18 ms
+hold and a 55 ms release to smooth the gain between bass peaks.
+
+Run the [CUDA dynamics tests](VERIFICATION.md#apex-dynamics-and-distortion)
+without playing anything. The optional baseline can be a preset name or a
+saved JSON file. Add `--json` for per-level readings.
+
+```bash
+~/.local/bin/nap-dynamics --preset apex
+~/.local/bin/nap-dynamics --preset apex-horizon --baseline apex
+```
+
+The following CUDA controls accept values from 0 to 1 and default to zero
+when omitted.
 
 * `bass_headroom` estimates the centered bass peak after EQ and compression.
   When that peak approaches the limiter ceiling, NAP reduces bass below
@@ -387,7 +409,7 @@ values from 0 to 1 and default to zero when omitted.
 
 Try the [blind listening test](tests/listen/README.md) with the included
 groove or a clip of your own. Apex, the original hybrid and `dap-music` are
-all NAP presets. The [measurements](VERIFICATION.md#nap-apex) compare their
+all NAP presets. The [original measurements](VERIFICATION.md#nap-apex) compare their
 digital output. A comparison to a phone requires a separate reference.
 
 ## Samsung Music + Tactile Spatial

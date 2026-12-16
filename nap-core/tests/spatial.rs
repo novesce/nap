@@ -219,15 +219,19 @@ fn reference_preserves_stereo_bass_pan_and_level_contrast() -> Result<()> {
 
 #[test]
 fn horizon_reduces_hard_pan_spill_and_keeps_center_and_stereo_power() -> Result<()> {
-    let deep = serde_json::from_str(include_str!("../../presets/apex-clarity-deep.json"))?;
-    let horizon = serde_json::from_str(include_str!("../../presets/apex-horizon.json"))?;
+    let horizon: NapParams = serde_json::from_str(include_str!("../../presets/apex-horizon.json"))?;
+    // Isolate the scene. Clarity Deep now uses a different dynamics curve.
+    let dry = NapParams {
+        oadec_scene: 0.,
+        ..horizon.clone()
+    };
     let input: Vec<_> = (0..24 * FFT)
         .map(|i| {
             let center = 0.015 * (tone(i, 3) + tone(i, 85));
             [center + 0.02 * tone(i, 28), center + 0.02 * tone(i, 42)]
         })
         .collect();
-    let a = render(&deep, &input)?;
+    let a = render(&dry, &input)?;
     let b = render(&horizon, &input)?;
     let steady = 12 * FFT..23 * FFT;
     let (a, b) = (&a[steady.clone()], &b[steady]);
@@ -249,6 +253,86 @@ fn horizon_reduces_hard_pan_spill_and_keeps_center_and_stereo_power() -> Result<
             spill(b),
             spill(a)
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn apex_preserves_quiet_instruments_and_midrange_image_across_levels() -> Result<()> {
+    // One centered bass note, a vocal with a quieter quadrature stereo
+    // component in the same band, and a hard-panned upper harmonic. Keep
+    // both passages below the safety limiter, 30 dB apart.
+    let input: Vec<_> = (0..40 * FFT)
+        .map(|i| {
+            let level = if i < 20 * FFT {
+                0.12 * 10_f32.powf(-1.5)
+            } else {
+                0.12
+            };
+            let mid = level * (tone(i, 3) + tone(i, 64));
+            let side = level * 0.24 * tone(i + 8, 64);
+            [mid + side + 0.30 * level * tone(i, 141), mid - side]
+        })
+        .collect();
+    let mid = [0.5, 0.5];
+    let side = [0.5, -0.5];
+    // Ratios measured in the louder passage with the original presets.
+    for (preset, expected_side) in [
+        (include_str!("../../presets/apex.json"), 0.2591),
+        (include_str!("../../presets/apex-horizon.json"), 0.4448),
+    ] {
+        let p: NapParams = serde_json::from_str(preset)?;
+        let wet = render(&p, &input)?;
+        let soft = &wet[12 * FFT..18 * FFT];
+        let loud = &wet[32 * FFT..38 * FFT];
+        for (bin, channel) in [(3, mid), (64, mid), (64, side), (141, [1., 0.])] {
+            let a = amplitude(soft, bin, channel);
+            let b = amplitude(loud, bin, channel);
+            let contrast = 20. * (b / a).log10();
+            assert!(
+                (contrast - 30.).abs() < 0.05,
+                "{}: {contrast} dB at bin {bin}",
+                p.name
+            );
+        }
+        let ratio = amplitude(loud, 64, side) / amplitude(loud, 64, mid);
+        assert!(
+            (ratio - expected_side).abs() < 0.002,
+            "{}: side/mid {ratio}",
+            p.name
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn apex_avoids_repeated_gain_modulation_on_hot_bass_and_harmonics_on_treble() -> Result<()> {
+    // Drive the peak guard with bass, then let it recover and check the
+    // upper mids. The former exciter added audible second/third harmonics.
+    let input: Vec<_> = (0..52 * FFT)
+        .map(|i| [0.93 * tone(i, if i < 24 * FFT { 3 } else { 141 }); 2])
+        .collect();
+    for preset in [
+        include_str!("../../presets/apex.json"),
+        include_str!("../../presets/apex-horizon.json"),
+    ] {
+        let p: NapParams = serde_json::from_str(preset)?;
+        let wet = render(&p, &input)?;
+        let limit = 10_f32.powf(p.ceiling_db / 20.);
+        assert!(wet.iter().flatten().all(|v| v.abs() <= limit));
+        for (bin, steady) in [
+            (3, &wet[12 * FFT..22 * FFT]),
+            (141, &wet[40 * FFT..50 * FFT]),
+        ] {
+            let level = |bin| amplitude(steady, bin, [0.5, 0.5]);
+            let distortion = level(2 * bin).hypot(level(3 * bin)) / level(bin);
+            assert!(level(bin) > 0.25);
+            assert!(
+                distortion < 0.001,
+                "{}: H2+H3 {distortion} at bin {bin}",
+                p.name
+            );
+        }
     }
     Ok(())
 }

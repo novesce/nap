@@ -177,6 +177,8 @@ pub(crate) fn controls(p: &NapParams, hop: usize, rate: u32, edges: &[u32]) -> V
         p.dialogue,
         p.clarity,
         p.oadec_scene,
+        f32::from(p.static_contour),
+        (p.limiter_hold_ms * fs * 0.001).round(),
     ];
     for pair in edges.windows(2) {
         let hz = (pair[0] + pair[1] - 1) as f32 * fs / (8 * hop) as f32;
