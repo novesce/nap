@@ -6,7 +6,24 @@
 # NAP_TEST_ROUTER=1 exercises the desktop service with simulated devices.
 # NAP_TEST_MODES=1 exercises Deep, Apex Movie, bypass and Apex Voice at 48 kHz.
 # NAP_TEST_DYNAMICS=1 exercises Apex, Apex Horizon, bypass and Apex.
+# NAP_TEST_HYBRID=1 exercises CUDA → ZLUDA → CUDA and simulated NVIDIA loss.
+# NAP_TEST_HYBRID=battery runs only ZLUDA, including AC after simulated loss.
+# Both hybrid modes need an absolute NAP_BATTERY_ZLUDA_DIR and the sink tools.
 set -euo pipefail
+case ${NAP_TEST_HYBRID:-0} in
+    0) unset NAP_BATTERY_ZLUDA_DIR NAP_AC_ONLINE NAP_NVIDIA_LOST ;;
+    1|battery)
+        [[ ${NAP_TEST_ROUTER:-0} != 1 ]] || { echo "Run the router and hybrid tests separately." >&2; exit 2; }
+        [[ ${NAP_BATTERY_ZLUDA_DIR:-} == /* && -f $NAP_BATTERY_ZLUDA_DIR/libcuda.so &&
+            -f $NAP_BATTERY_ZLUDA_DIR/libcufft.so ]] || {
+            echo "Set NAP_BATTERY_ZLUDA_DIR to an absolute private ZLUDA directory." >&2
+            exit 2
+        }
+        unset NAP_ZLUDA_DIR NAP_NVIDIA_LOST
+        export NAP_TEST_SINK=1 NAP_QUANTUM=512
+        ;;
+    *) echo "Use NAP_TEST_HYBRID=battery or NAP_TEST_HYBRID=1." >&2; exit 2 ;;
+esac
 if [[ ${NAP_TEST_ROUTER:-0} == 1 || ${NAP_TEST_MODES:-0} == 1 || ${NAP_TEST_DYNAMICS:-0} == 1 ]]; then
     export NAP_QUANTUM=512
 fi

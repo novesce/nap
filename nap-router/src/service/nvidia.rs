@@ -16,6 +16,17 @@ pub(super) fn lost() -> bool {
     LOST.load(Ordering::Relaxed)
 }
 
+pub(super) fn automatic() -> bool {
+    env::var_os("NAP_ZLUDA_DIR").is_none()
+        && ["NAP_BATTERY_ZLUDA_DIR", "NAP_AC_ONLINE"]
+            .iter()
+            .all(|key| env::var_os(key).is_some_and(|s| !s.is_empty()))
+}
+
+pub(super) fn must_release() -> bool {
+    lost() && !automatic()
+}
+
 // The NVIDIA kernel message omits the PCI function on most drivers.
 fn slot(address: &str) -> Result<String> {
     ensure!(
@@ -47,9 +58,12 @@ fn fatal(line: &str, slot: &str) -> bool {
 
 fn report(slot: &str) {
     if !LOST.swap(true, Ordering::Relaxed) {
-        eprintln!(
-            "NVIDIA {slot} lost or requires an OS reboot. Releasing NAP and suspending automatic retries for this boot."
-        );
+        let action = if automatic() {
+            "Keeping NAP on ZLUDA for this boot."
+        } else {
+            "Releasing NAP and suspending automatic retries for this boot."
+        };
+        eprintln!("NVIDIA {slot} lost or requires an OS reboot. {action}");
     }
 }
 

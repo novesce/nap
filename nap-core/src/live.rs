@@ -78,15 +78,24 @@ impl LiveEngine {
     /// Allocate a second stream before connecting any real-time ports.
     pub fn pair(active: Box<Engine>) -> Result<(Self, PresetSender)> {
         let spare = Engine::new(&NapParams::default(), active.hop * 4, active.rate)?;
+        Ok(Self::with_spare(active, Some(Box::new(spare))))
+    }
+
+    /// A fixed-preset render process never needs a second CUDA graph.
+    pub fn single(active: Box<Engine>) -> Self {
+        Self::with_spare(active, None).0
+    }
+
+    fn with_spare(active: Box<Engine>, spare: Option<Box<Engine>>) -> (Self, PresetSender) {
         let (install, incoming) = RingBuffer::new(1);
         let (retire, retired) = RingBuffer::new(1);
         let controller = PresetSender {
             install,
             retired,
-            spare: Some(Box::new(spare)),
+            spare,
         };
         let scratch = vec![[0.; 2]; active.hop];
-        Ok((
+        (
             Self {
                 active,
                 incoming,
@@ -97,7 +106,7 @@ impl LiveEngine {
                 quiet_frames: None,
             },
             controller,
-        ))
+        )
     }
 
     /// Keep the native CUDA context and both graphs resident. Sleep the

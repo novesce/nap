@@ -1,6 +1,8 @@
 mod audio;
 mod control;
 mod filter;
+mod hybrid;
+mod remote;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -19,6 +21,8 @@ use audio::{Format, MAX_QUANTUM};
 #[derive(Parser)]
 #[command(about = "NAP — Novesce Audio Processor for PipeWire (CUDA stereo filter)")]
 struct Options {
+    #[arg(long, hide = true)]
+    render_worker: bool,
     /// Native or EasyEffects preset name or JSON path.
     #[arg(long, default_value = "tactile-spatial-balanced")]
     preset: String,
@@ -107,7 +111,12 @@ fn main() -> Result<()> {
         "unsupported sample rate"
     );
 
-    nap_core::configure_backend()?;
+    if options.render_worker {
+        return remote::render(format, &options.preset, options.worker_priority);
+    }
+    if !hybrid::configured() {
+        nap_core::configure_backend()?;
+    }
     // Install the loop's signal mask before HIP starts any worker threads.
     // They must inherit it for SIGTERM to reach the signalfd on shutdown.
     pipewire::init();
@@ -124,11 +133,13 @@ fn main() -> Result<()> {
             .context("Checking ZLUDA before connecting to PipeWire")?;
         eprintln!("pw-nap: verified stereo GPU processing on {device}");
     }
+    let (audio, worker, switches) =
+        audio::pipeline(format, &options.preset, options.worker_priority)?;
+    // A cold driver compile can outlive a service stop timeout. Don't leave
+    // a stale control socket if shutdown interrupts that initial compile.
     let socket = control::Socket::bind(&path)?;
-    let engine = format.prepare(&options.preset)?;
-    let algorithm = engine.latency_frames();
+    let algorithm = audio.algorithm;
     let fixed = i32::try_from(algorithm + format.hop())?;
-    let (audio, worker, switches) = audio::pipeline(format, engine)?;
     let stats = audio.stats.clone();
     let mut service = control::Service::new(socket, switches, format, algorithm, options.preset);
     let filter = filter::Filter::connect(mainloop.loop_(), format, audio, fixed)?;

@@ -100,7 +100,10 @@ impl Service {
     }
 
     pub fn poll(&mut self, stats: &Stats) -> Result<()> {
-        self.switches.collect();
+        match &mut self.switches {
+            Switches::Fixed(s) => s.collect(),
+            Switches::Auto(s) => s.collect(&mut self.preset)?,
+        }
         let mut stream = match self.socket.listener.accept() {
             Ok((stream, _)) => stream,
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
@@ -131,8 +134,13 @@ impl Service {
             "invalid preset name"
         );
         let preset = nap_core::NapParams::load(name)?;
-        self.switches.enqueue(&preset)?;
-        self.preset = name.to_owned();
+        match &mut self.switches {
+            Switches::Fixed(s) => {
+                s.enqueue(&preset)?;
+                self.preset = name.to_owned();
+            }
+            Switches::Auto(s) => s.enqueue(name)?,
+        }
         writeln!(stream, "ok queued {name}")?;
         Ok(())
     }
@@ -145,23 +153,27 @@ impl Service {
             0 => format!("{fixed}+{cycles}q"),
             n => (fixed + n * cycles).to_string(),
         };
-        let transition = if self.switches.switching() {
-            "switching=1 "
-        } else {
-            ""
+        let (switching, amd, auto) = match &self.switches {
+            Switches::Fixed(s) => (s.switching(), nap_core::using_zluda(), ""),
+            Switches::Auto(s) => (
+                s.switching(),
+                s.amd(),
+                if crate::hybrid::nvidia_lost() {
+                    "auto=1 nvidia_lost=1 "
+                } else {
+                    "auto=1 "
+                },
+            ),
         };
+        let transition = if switching { "switching=1 " } else { "" };
         let idle = if stats.idle.load(Ordering::Relaxed) {
             "idle=1 "
         } else {
             ""
         };
-        let backend = if nap_core::using_zluda() {
-            "backend=zluda "
-        } else {
-            ""
-        };
+        let backend = if amd { "backend=zluda " } else { "" };
         format!(
-            "rate={} quantum={quantum} latency_frames={latency} frames={} underruns={} overruns={} {transition}{idle}{backend}preset={}",
+            "rate={} quantum={quantum} latency_frames={latency} frames={} underruns={} overruns={} {transition}{idle}{auto}{backend}preset={}",
             self.format.rate,
             stats.frames.load(Ordering::Relaxed),
             stats.underruns.load(Ordering::Relaxed),

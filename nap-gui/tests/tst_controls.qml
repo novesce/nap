@@ -45,7 +45,10 @@ Item {
                 state.live.preset = state.overrides[state.active] || state.preset
             if (r.action === "compare")
                 state.live.preset = r.bypass ? "bypass" : state.overrides[state.active] || state.preset
-            if (r.action === "gpu") state.backend = r.zluda ? "ZLUDA" : "CUDA"
+            if (r.action === "gpu") {
+                state.auto_gpu = !!r.automatic
+                state.backend = r.zluda || r.automatic ? "ZLUDA" : "CUDA"
+            }
             replies.push(JSON.stringify(r.action === "tune"
                 ? {preview:{tested:42, peak_db:-1, bass_db:3}} : {view:state}))
         }
@@ -238,6 +241,24 @@ Item {
             dialog("gpuDialog", Dialog.Apply)
             sent({action:"gpu", zluda:true})
             compare(app.view.backend, "ZLUDA")
+        }
+        function test_automatic_gpu() {
+            mock.state.has_auto_gpu = true
+            mock.state.auto_gpu = true
+            mock.state.backend = "ZLUDA"
+            app.request({action:"refresh"})
+            const box = findChild(app, "gpuBox")
+            tryCompare(box, "currentIndex", 2)
+            compare(box.displayText, "Auto  ·  ZLUDA")
+            // Explicitly pin the same GPU, then re-enable automatic changes.
+            pick("gpuBox", 1)
+            dialog("gpuDialog", Dialog.Apply)
+            sent({action:"gpu", zluda:true})
+            compare(box.currentIndex, 1)
+            pick("gpuBox", 2)
+            dialog("gpuDialog", Dialog.Apply)
+            sent({action:"gpu", zluda:false, automatic:true})
+            compare(box.currentIndex, 2)
         }
     }
 }

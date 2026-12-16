@@ -14,7 +14,8 @@ for i in range(48000):
     x = math.sin(2 * math.pi * 1200 * i / 48000)
     tones.extend([0.2 * x, 0.1 * x])
 with open('source.pcm', 'wb') as f:
-    for _ in range(90 if os.getenv('NAP_TEST_ROUTER') == '1' else 8):
+    long = os.getenv('NAP_TEST_ROUTER') == '1' or os.getenv('NAP_TEST_HYBRID', '0') != '0'
+    for _ in range(160 if long else 8):
         tones.tofile(f)
 PY
 if [[ ${NAP_TEST_ROUTER:-0} == 1 ]]; then
@@ -23,9 +24,23 @@ if [[ ${NAP_TEST_ROUTER:-0} == 1 ]]; then
 fi
 pactl load-module module-null-sink sink_name=TestHeadphones channels=2 rate=48000 \
     channel_map=front-left,front-right > module.log
-"$exe" --sink --preset bypass --fft-size "$FFT" --quantum "$NAP_QUANTUM" > filter.log 2>&1 &
+launch=("$exe")
+tries=150
+if [[ ${NAP_TEST_HYBRID:-0} != 0 ]]; then
+    export NAP_AC_ONLINE="$PWD/test-ac" NAP_NVIDIA_PCI=0000:01:00.0
+    tries=2500 # allow cold ZLUDA kernel compilation
+    if [[ $NAP_TEST_HYBRID == battery ]]; then
+        echo 0 > "$NAP_AC_ONLINE"
+        # Resolve CUDA to the private AMD backend even if a stale binary
+        # ignores the test power source. The auto-mode assertion will fail.
+        launch=(env LD_LIBRARY_PATH="$NAP_BATTERY_ZLUDA_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$exe")
+    else
+        echo 1 > "$NAP_AC_ONLINE"
+    fi
+fi
+"${launch[@]}" --sink --preset bypass --fft-size "$FFT" --quantum "$NAP_QUANTUM" > filter.log 2>&1 &
 filter=$!
-for _ in {1..150}; do
+for ((i=0; i<tries; i++)); do
     kill -0 "$filter" || { cat filter.log; exit 1; }
     pw-link -io > ports.log
     if grep -q 'pw-gpudap:output_FR' ports.log &&
@@ -43,9 +58,14 @@ sleep 0.2
 [[ $(pactl get-default-sink) == pw-gpudap-sink ]]
 pacat --rate=48000 --channels=2 --format=float32le --playback --latency-msec=50 \
     source.pcm > pacat.log 2>&1 &
+player=$!
 sleep 0.5
 pw-link -l > links.log
 [[ $(grep -c '|->' links.log) == 6 ]]
+if [[ ${NAP_TEST_HYBRID:-0} != 0 ]]; then
+    source "$2/hybrid.inc.sh"
+    return 0
+fi
 for level in 100% 50% mute apex; do
     if [[ $level == mute ]]; then
         pactl set-sink-mute pw-gpudap-sink 1

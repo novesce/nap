@@ -209,9 +209,11 @@ speaker or headphone response are outside this graph.
 
 **Processing GPU** appears when NAP finds ZLUDA in `~/.local/opt/zluda`
 or a path recorded in `~/.config/nap/gpu.conf`. Choose **NVIDIA · CUDA**
-or **AMD · ZLUDA** and confirm to test that backend and restart the
-running audio service. This selection applies to playback and the tuner
-across devices. Each output still has its own preset.
+or **AMD · ZLUDA** to keep one GPU on all power sources. Dual-GPU laptops
+can also [enable **Automatic**](ZLUDA.md#automatic-gpu-switching) for
+NVIDIA on AC and AMD on battery. Confirming a change tests the GPU and
+restarts the running audio service. The choice applies to playback and
+tuning across devices. Each output still has its own preset.
 
 1. Select the device and an original preset. Check the device type inferred
    from the active output. Correct it if needed.
@@ -309,12 +311,12 @@ external impulse response or slow adaptive processing continue running.
 
 The router needs `journalctl` and permission to read the kernel journal
 for fault detection. It checks the current boot and watches for NVIDIA
-Xid 79 or Xid 154 requesting an OS reboot on the specified GPU. On a match
-it releases the virtual output, attempts to restore the hardware route and
-exits cleanly so systemd won't keep restarting CUDA on a lost device.
-Detection depends on those messages being available. This cannot repair a
-PCIe fault or guarantee recovery from a kernel hang. NAP leaves firmware,
-clocks and system power services alone. ZLUDA ignores this option.
+Xid 79 or Xid 154 requesting an OS reboot on the specified GPU. In fixed
+NVIDIA mode a match releases the virtual output, attempts to restore the
+hardware route and stops the service so systemd won't keep restarting CUDA.
+**Automatic** keeps the virtual output and switches to AMD. Fixed AMD
+ignores this option. NAP leaves ASUS settings, firmware, clocks and system
+power services alone. It cannot repair a PCIe fault or prevent a kernel hang.
 
 ## Presets
 

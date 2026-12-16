@@ -81,7 +81,7 @@ NAP_ZLUDA_DIR="$zluda" NAP_TEST_ROUTER=1 pw-nap/tests/pipewire.sh
 
 ## Use the desktop service and GUI
 
-After the checks pass, create `~/.config/nap` if needed. Add one line to
+For fixed AMD processing, create `~/.config/nap` if needed. Add one line to
 `~/.config/nap/gpu.conf` (or `$XDG_CONFIG_HOME/nap/gpu.conf`), replacing
 the example with the full path. Use a literal path without shell variables.
 
@@ -99,10 +99,42 @@ systemctl --user restart pw-nap.service
 ```
 
 With an active output, look for `backend=zluda` in the status. To switch
-back on a dual-GPU machine, choose **NVIDIA · CUDA** in NAP, or remove
-the line from `gpu.conf` and restart the service. Unset `NAP_ZLUDA_DIR`
-for native terminal commands. On a machine without native CUDA, stop the
-service to use normal desktop playback.
+to fixed NVIDIA processing, choose **NVIDIA · CUDA** in NAP or remove both
+ZLUDA directory settings from `gpu.conf` and restart the service. Unset
+both settings for native terminal commands. On a machine without native
+CUDA, stop the service to use normal desktop playback.
+
+## Automatic GPU switching
+
+On a laptop with both GPUs, use these lines in `gpu.conf` after testing
+each GPU. Remove any active `NAP_ZLUDA_DIR` line, even an empty one.
+
+```ini
+NAP_AC_ONLINE=/sys/class/power_supply/AC/online
+NAP_BATTERY_ZLUDA_DIR=/home/yourname/.local/opt/zluda
+NAP_NVIDIA_PCI=0000:01:00.0
+```
+
+Substitute your mains adapter's `online` file, absolute ZLUDA directory
+and CUDA device 0's PCI address for [driver fault detection](README.md#optional-nvidia-laptop-protection).
+Restart the service as above and reopen the GUI. **Processing GPU** now
+offers **Automatic** and `pw-nap --status` shows `auto=1` when enabled.
+
+NAP checks power every 100 ms on the control thread. It uses NVIDIA on AC
+(`1`) and AMD on battery (`0`) or if the file becomes unreadable. When AC
+returns, it waits for three stable seconds before switching back. Detected
+NVIDIA loss keeps the session on AMD even on AC (`nvidia_lost=1`).
+On unplug or NVIDIA loss, NAP keeps the PipeWire output open, plays
+delay-matched unprocessed audio while AMD starts and fades into the
+processed signal over 20 ms.
+
+The private PipeWire tests simulate power changes and NVIDIA loss.
+Use `battery` for AMD alone or `1` to test both GPUs while plugged in.
+
+```bash
+NAP_BATTERY_ZLUDA_DIR="$zluda" NAP_TEST_HYBRID=battery pw-nap/tests/pipewire.sh
+NAP_BATTERY_ZLUDA_DIR="$zluda" NAP_TEST_HYBRID=1 pw-nap/tests/pipewire.sh
+```
 
 ## What the compatibility checks cover
 
@@ -110,7 +142,7 @@ NAP applies the [upstream Linux library search order](https://github.com/vosen/Z
 only to the selected process. If necessary it re-executes itself with the
 private directory first. It compares bound driver and FFT symbol addresses
 against those files and checks the [device-name suffix](https://github.com/vosen/ZLUDA/blob/v7-preview.25/zluda_common/src/constants.rs).
-A failed opt-in returns an error. It never silently retries on another GPU.
+In fixed AMD mode a failed check returns an error without switching GPUs.
 
 The source reviewed for this implementation was [v7-preview.25](https://github.com/vosen/ZLUDA/releases/tag/v7-preview.25).
 Its [FFT wrapper](https://github.com/vosen/ZLUDA/blob/v7-preview.25/zluda_fft/src/lib.rs)

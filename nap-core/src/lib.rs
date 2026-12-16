@@ -130,7 +130,12 @@ impl Engine {
     /// Constant processing delay, excluding transport queues and any delay
     /// embedded in a user impulse. Bypass keeps identical scheduling.
     pub fn latency_frames(&self) -> usize {
-        3 * self.hop + 64
+        Self::latency_for_hop(self.hop)
+    }
+
+    /// Transport delay can be calculated without initializing a GPU driver.
+    pub const fn latency_for_hop(hop: usize) -> usize {
+        3 * hop + 64
     }
 
     /// Frames required per call, at 75 percent overlap.

@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::hybrid;
 use anyhow::{Result, ensure};
-pub use nap_core::PresetSender as Switches;
-use nap_core::{Engine, LiveEngine, NapParams};
+use nap_core::{Engine, LiveEngine, NapParams, PresetSender};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 type Stereo = [f32; 2];
@@ -68,30 +68,74 @@ pub struct Realtime {
     cursor: u64,
     hop: usize,
     cycles: usize,
-    algorithm: usize,
+    pub algorithm: usize,
     pub stats: Arc<Stats>,
+}
+
+pub enum Switches {
+    Fixed(PresetSender),
+    Auto(Box<hybrid::Control>),
+}
+
+enum Processor {
+    Fixed(LiveEngine),
+    Auto(Box<hybrid::Render>),
+}
+
+impl Processor {
+    fn idle(&mut self) -> Result<()> {
+        match self {
+            Self::Fixed(e) => e.idle(),
+            Self::Auto(e) => e.idle(),
+        }
+    }
+    fn skipping_silence(&self) -> bool {
+        match self {
+            Self::Fixed(e) => e.skipping_silence(),
+            Self::Auto(e) => e.skipping_silence(),
+        }
+    }
+    fn process_hop(&mut self, src: &[Stereo], out: &mut [Stereo]) -> Result<()> {
+        match self {
+            Self::Fixed(e) => e.process_hop(src, out),
+            Self::Auto(e) => e.process(src, out),
+        }
+    }
 }
 
 pub struct Worker {
     input: Consumer<Frame>,
     output: Producer<Frame>,
-    active: LiveEngine,
+    active: Processor,
     format: Format,
     stats: Arc<Stats>,
 }
 
 /// Allocate all callback storage before connecting any ports.
-pub fn pipeline(format: Format, engine: Box<Engine>) -> Result<(Realtime, Worker, Switches)> {
-    let algorithm = engine.latency_frames();
+pub fn pipeline(format: Format, name: &str, priority: i32) -> Result<(Realtime, Worker, Switches)> {
+    let (algorithm, active, switches) = if hybrid::configured() {
+        let delay = Engine::latency_for_hop(format.hop());
+        let (render, control) = hybrid::open(format, name, priority, delay)?;
+        (
+            delay,
+            Processor::Auto(Box::new(render)),
+            Switches::Auto(Box::new(control)),
+        )
+    } else {
+        let engine = format.prepare(name)?;
+        let delay = engine.latency_frames();
+        let (mut active, switches) = LiveEngine::pair(engine)?;
+        if !nap_core::using_zluda()
+            && std::env::var_os("NAP_NVIDIA_PCI").is_some_and(|v| !v.is_empty())
+        {
+            active.enable_nvidia_guard()?;
+            eprintln!("pw-nap: NVIDIA blocking sync and digital silence suppression enabled");
+        }
+        (delay, Processor::Fixed(active), Switches::Fixed(switches))
+    };
     let capacity = (format.cycles() + 2) * MAX_QUANTUM + algorithm + format.hop();
     let (capture, input) = RingBuffer::new(capacity);
     let (output, playback) = RingBuffer::new(capacity);
-    let (mut active, switches) = LiveEngine::pair(engine)?;
-    if !nap_core::using_zluda() && std::env::var_os("NAP_NVIDIA_PCI").is_some_and(|v| !v.is_empty())
-    {
-        active.enable_nvidia_guard()?;
-        eprintln!("pw-nap: NVIDIA blocking sync and digital silence suppression enabled");
-    }
     let audio = Realtime {
         input: capture,
         output: playback,

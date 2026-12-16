@@ -68,6 +68,13 @@ fn run(program: impl AsRef<OsStr>, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
 }
 
+fn automatic_handoff(status: &str) -> bool {
+    // Legacy preset paths may contain spaces that look like status fields.
+    let prefix = status.split_once(" preset=").map_or(status, |(s, _)| s);
+    let mut fields = prefix.split_ascii_whitespace();
+    fields.clone().any(|f| f == "auto=1") && fields.any(|f| f == "switching=1")
+}
+
 fn switch(preset: &str, reload: bool) -> Result<()> {
     // The CLI already applied a saved change. Avoid a second crossfade when
     // the daemon sees the file change, but permit explicit preset reloads.
@@ -76,19 +83,38 @@ fn switch(preset: &str, reload: bool) -> Result<()> {
     }
     // A previous crossfade frees its slot at the next hop, or on the
     // worker's 100 ms idle tick when playback is paused.
-    let mut retries = 3;
+    let mut limit = 3;
+    let mut retries = 0;
     loop {
         match run(engine()?, &["--switch", preset]) {
             Ok(_) => return Ok(()),
             Err(e)
-                if retries > 0 && e.to_string().contains("Previous preset is still fading in") =>
+                if retries < limit
+                    && e.to_string().contains("Previous preset is still fading in") =>
             {
-                retries -= 1;
+                // A power transition can still be priming a second process.
+                // Preserve the short retry budget for fixed backends.
+                if retries == 0
+                    && run(engine()?, &["--status"]).is_ok_and(|s| automatic_handoff(&s))
+                {
+                    limit = 50;
+                }
+                retries += 1;
                 thread::sleep(Duration::from_millis(60));
             }
             Err(e) => return Err(e),
         }
     }
+}
+
+#[test]
+fn extended_retries_only_for_automatic_transitions() {
+    assert!(automatic_handoff(
+        "ok switching=1 auto=1 backend=zluda preset=voice"
+    ));
+    assert!(!automatic_handoff("ok auto=1 preset=voice"));
+    assert!(!automatic_handoff("ok switching=1 preset=file auto=1"));
+    assert!(!automatic_handoff("ok auto=1 preset=file switching=1"));
 }
 
 fn validate_preset(id: &str) -> Result<()> {

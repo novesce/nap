@@ -19,6 +19,8 @@ enum Request {
     Refresh,
     Gpu {
         zluda: bool,
+        #[serde(default)]
+        automatic: bool,
     },
     Route {
         device: String,
@@ -75,7 +77,7 @@ pub(crate) fn run(tool: &str, args: &[&str]) -> Result<String> {
     };
     if tool == "nap-tune" {
         cmd.env_remove("NAP_ZLUDA_DIR");
-        if let Some(path) = gpu::configured()? {
+        if let Some(path) = gpu::tuning_path()? {
             cmd.env("NAP_ZLUDA_DIR", path);
         }
     }
@@ -99,7 +101,7 @@ fn routes() -> Result<Value> {
     Ok(serde_json::from_str(&router(&["--list-outputs"])?)?)
 }
 
-fn status(line: &str) -> Value {
+pub(crate) fn status(line: &str) -> Value {
     let mut fields = json!({});
     // The final field can be a legacy preset filename containing spaces.
     let line = if let Some((prefix, preset)) = line.split_once(" preset=") {
@@ -110,7 +112,10 @@ fn status(line: &str) -> Value {
     };
     for pair in line.split_ascii_whitespace() {
         if let Some((key, value)) = pair.split_once('=')
-            && matches!(key, "rate" | "backend" | "switching")
+            && matches!(
+                key,
+                "rate" | "backend" | "switching" | "auto" | "nvidia_lost"
+            )
         {
             fields[key] = json!(value);
         }
@@ -143,12 +148,6 @@ fn snapshot() -> Result<Value> {
     view["live"] = status(&run("pw-nap", &["--status"]).unwrap_or_default());
     view["running"] = json!(run("systemctl", &["--user", "is-active", unit()?]).is_ok());
     view["login"] = json!(run("systemctl", &["--user", "is-enabled", unit()?]).is_ok());
-    view["has_zluda"] = json!(gpu::selectable()?);
-    view["backend"] = json!(if gpu::configured()?.is_some() {
-        "ZLUDA"
-    } else {
-        "CUDA"
-    });
     Ok(view)
 }
 
@@ -230,7 +229,7 @@ impl Controller {
         let mut compare = None;
         match action {
             Request::Refresh => {}
-            Request::Gpu { zluda } => gpu::switch(zluda)?,
+            Request::Gpu { zluda, automatic } => gpu::switch(zluda, automatic)?,
             Request::Route { device } => {
                 router(&["--set-output", &device])?;
             }
@@ -311,6 +310,7 @@ impl Controller {
                 Ok(status(&run("pw-nap", &["--status"])?))
             })?;
         }
+        gpu::describe(&mut view)?;
         Ok(json!({"view":view}))
     }
 }

@@ -21,15 +21,50 @@ extern "C" fn stop(_: libc::c_int) {
 }
 
 fn stopping() -> bool {
-    STOP.load(Ordering::Relaxed) || nvidia::lost()
+    STOP.load(Ordering::Relaxed) || nvidia::must_release()
 }
 
 struct Process(Child);
 
-impl Process {
+struct Worker {
+    process: Process,
+    ready: bool,
+    loss_sent: bool,
+}
+
+impl Worker {
+    fn start(preset: &str) -> Result<Self> {
+        let mut cmd = Command::new(engine()?);
+        let loss_sent = nvidia::lost() && nvidia::automatic();
+        if loss_sent {
+            cmd.env("NAP_NVIDIA_LOST", "1");
+        }
+        let child = cmd
+            .args(["--sink", "--preset", preset])
+            .spawn()
+            .context("starting pw-nap")?;
+        Ok(Self {
+            process: Process(child),
+            ready: false,
+            loss_sent,
+        })
+    }
+
     fn check(&mut self) -> Result<()> {
-        if let Some(status) = self.0.try_wait()? {
+        let child = &mut self.process.0;
+        if let Some(status) = child.try_wait()? {
             bail!("audio process exited ({status})");
+        }
+        // A loss during startup stays pending until --status confirms the
+        // filter has installed its SIGUSR1 handler. Only notify it once.
+        if self.ready && !self.loss_sent && nvidia::lost() && nvidia::automatic() {
+            // SAFETY: only this thread owns and reaps the child. Its PID
+            // cannot be reused between try_wait and kill.
+            if unsafe { libc::kill(child.id() as i32, libc::SIGUSR1) } != 0 {
+                return Err(std::io::Error::last_os_error())
+                    .context("notifying pw-nap of GPU loss");
+            }
+            self.loss_sent = true;
         }
         Ok(())
     }
@@ -86,7 +121,7 @@ struct Route {
     previous: Vec<String>,
     sink: String,
     preset: String,
-    child: Option<Process>,
+    child: Option<Worker>,
 }
 
 impl Route {
@@ -146,18 +181,16 @@ impl Route {
                 !sinks.virtual_present,
                 "NAP Output already exists. Stop the other instance first."
             );
-            let process = Command::new(engine()?)
-                .args(["--sink", "--preset", preset])
-                .spawn()
-                .context("starting pw-nap")?;
-            self.child = Some(Process(process));
+            self.child = Some(Worker::start(preset)?);
         }
         let child = self.child.as_mut().context("starting NAP")?;
         let mut required = None;
         // On a cold cache ZLUDA may compile the kernels before publishing
         // any PipeWire ports. Keep checking for an early exit or shutdown.
-        let cold = started && std::env::var_os("NAP_ZLUDA_DIR").is_some_and(|s| !s.is_empty());
-        let until = Instant::now() + Duration::from_secs(if cold { 60 } else { 8 });
+        let cold = !child.ready
+            && (nvidia::automatic()
+                || std::env::var_os("NAP_ZLUDA_DIR").is_some_and(|s| !s.is_empty()));
+        let until = Instant::now() + Duration::from_secs(if cold { 120 } else { 8 });
         let mut recheck = Instant::now() + Duration::from_millis(300);
         while Instant::now() < until {
             if stopping() {
@@ -165,7 +198,7 @@ impl Route {
             }
             child.check()?;
             if let Some(links) = audio::required_links(out)?
-                && (!started || Sinks::read()?.virtual_present)
+                && (child.ready || Sinks::read()?.virtual_present)
             {
                 required = Some(links);
                 break;
@@ -189,6 +222,13 @@ impl Route {
             return Ok(());
         }
         let required = required.context("could not find NAP and hardware FL/FR ports")?;
+        // A profile change may have interrupted the first port lookup.
+        // Complete the handshake even on a subsequent refresh.
+        if !child.ready {
+            run(engine()?, &["--status"])?;
+            child.ready = true;
+            child.check()?;
+        }
         if !started && (self.preset != preset || changed) {
             // Port discovery can overlap a newer GUI selection. Serialize
             // the check and switch with the client's switch-and-save pair.
@@ -200,9 +240,6 @@ impl Route {
             switch(preset, false)?;
         }
         let repaired = audio::connect(&required)?;
-        if started {
-            run(engine()?, &["--status"])?;
-        }
         // A desktop choice of another output is respected while pinned.
         // Selecting a device explicitly in NAP re-enables the virtual default.
         let activate = started || changed || selection_changed || default == out.sink;
@@ -254,7 +291,11 @@ pub fn serve() -> Result<()> {
     }
     // The user unit has Restart=on-failure. Don't create new CUDA contexts
     // on a device the kernel has already lost.
-    if nvidia::lost() { Ok(()) } else { result }
+    if nvidia::must_release() {
+        Ok(())
+    } else {
+        result
+    }
 }
 
 fn serve_route(route: &mut Route) -> Result<()> {

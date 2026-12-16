@@ -417,12 +417,18 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         visible: !!win.view.has_zluda
                         model: [{label:"NVIDIA  ·  CUDA",value:"CUDA"},{label:"AMD  ·  ZLUDA",value:"ZLUDA"}]
-                        currentIndex: win.view.backend === "ZLUDA" ? 1 : 0
-                        displayText: win.action === "gpu" ? "Checking GPU…" : win.view.backend === "ZLUDA" ? "AMD  ·  ZLUDA" : "NVIDIA  ·  CUDA"
+                            .concat(win.view.has_auto_gpu ? [{label:"Automatic",value:"auto"}] : [])
+                        readonly property int selectedIndex: win.view.auto_gpu ? 2 : win.view.backend === "ZLUDA" ? 1 : 0
+                        currentIndex: selectedIndex
+                        displayText: win.action === "gpu" ? "Checking GPU…" : win.view.auto_gpu ?
+                            "Auto  ·  " + win.view.backend : win.view.backend === "ZLUDA" ? "AMD  ·  ZLUDA" : "NVIDIA  ·  CUDA"
                         enabled: !win.busy
                         onActivated: i => {
-                            currentIndex = Qt.binding(() => win.view.backend === "ZLUDA" ? 1 : 0)
-                            if (model[i].value !== win.view.backend) gpuDialog.open()
+                            currentIndex = Qt.binding(() => gpuBox.selectedIndex)
+                            if (i !== selectedIndex) {
+                                gpuDialog.targetGpu = model[i].value
+                                gpuDialog.open()
+                            }
                         }
                     }
                     CheckBox {
@@ -768,12 +774,21 @@ ApplicationWindow {
         objectName: "gpuDialog"
         modal: true
         anchors.centerIn: parent
-        title: win.view.backend === "ZLUDA" ? "Switch to native CUDA?" : "Switch to AMD with ZLUDA?"
+        property string targetGpu: ""
+        title: targetGpu === "auto" ? "Switch GPUs automatically?" :
+            targetGpu === "CUDA" ? "Switch to native CUDA?" : "Switch to AMD with ZLUDA?"
         width: 425
         standardButtons: Dialog.Cancel | Dialog.Apply
-        onApplied: {close(); win.request({action:"gpu",zluda:win.view.backend !== "ZLUDA"})}
+        onApplied: {
+            close()
+            win.request(targetGpu === "auto" ? {action:"gpu",zluda:false,automatic:true}
+                : {action:"gpu",zluda:targetGpu === "ZLUDA"})
+        }
         contentItem: LabelText {
-            text: "NAP will test both processing graphs first. Switching restarts the running audio service and briefly interrupts playback."
+            text: (gpuDialog.targetGpu === "auto" ?
+                "NAP will use NVIDIA on AC and AMD on battery. " :
+                "NAP will use this GPU on both AC and battery. ") +
+                "Changing this setting restarts the running audio service and briefly interrupts playback."
             wrapMode: Text.WordWrap
         }
     }
