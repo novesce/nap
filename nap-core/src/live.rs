@@ -115,8 +115,14 @@ impl LiveEngine {
     pub fn enable_nvidia_guard(&mut self) -> Result<()> {
         ensure!(!using_zluda(), "NVIDIA guard requires native CUDA");
         self.active.stream.context().set_blocking_synchronize()?;
-        self.quiet_frames = Some(0);
+        self.enable_silence_skip();
         Ok(())
+    }
+
+    /// Skip only settled digital silence on eligible presets. Available
+    /// independently of driver-specific scheduling flags on the AMD worker.
+    pub fn enable_silence_skip(&mut self) {
+        self.quiet_frames = Some(0);
     }
 
     /// Whether the last full hop was supplied without a CUDA submission.

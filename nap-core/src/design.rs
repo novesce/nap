@@ -142,6 +142,32 @@ pub(crate) fn tables(p: &NapParams, n: usize, rate: u32) -> (Vec<f32>, Vec<u32>)
     (table, limits)
 }
 
+// BS.1770 K-weighting for the dry/wet energy ratio. The shelf uses a
+// transposed biquad. The RLB high-pass uses trapezoidal integrators so
+// 38 Hz remains well resolved in f32 at high sample rates. Its constant
+// normalization cancels between the two meters.
+fn k_weighting(fs: f64) -> [f32; 8] {
+    let warp = |hz: f64| (std::f64::consts::PI * hz / fs).tan();
+    let k = warp(1681.974450955533);
+    let damp = k / 0.7071752369554196;
+    let high = 10f64.powf(3.999843853973347 / 20.);
+    let middle = high.powf(0.4996667741545416);
+    let a0 = 1. + damp + k * k;
+    let low = warp(38.13547087602444);
+    let r = low + 1. / 0.5003270373238773;
+    [
+        (high + middle * damp + k * k) / a0,
+        2. * (k * k - high) / a0,
+        (high - middle * damp + k * k) / a0,
+        2. * (k * k - 1.) / a0,
+        (1. - damp + k * k) / a0,
+        low,
+        r,
+        1. / (1. + low * r),
+    ]
+    .map(|x| x as f32)
+}
+
 /// One attack/release pair and static transfer function per ERB band.
 /// Crossover selection happens off the GPU at the center of each band.
 pub(crate) fn controls(p: &NapParams, hop: usize, rate: u32, edges: &[u32]) -> Vec<f32> {
@@ -179,7 +205,11 @@ pub(crate) fn controls(p: &NapParams, hop: usize, rate: u32, edges: &[u32]) -> V
         p.oadec_scene,
         f32::from(p.static_contour),
         (p.limiter_hold_ms * fs * 0.001).round(),
+        f32::from(p.bypass_loudness),
+        follow(2500.),
+        follow(550.),
     ];
+    controls.extend(k_weighting(f64::from(rate)));
     for pair in edges.windows(2) {
         let hz = (pair[0] + pair[1] - 1) as f32 * fs / (8 * hop) as f32;
         let band = p

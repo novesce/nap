@@ -3,10 +3,54 @@
 15 December 2026 · CachyOS Linux · NVIDIA GeForce RTX 5050 Laptop GPU ·
 driver 620.85.02 · CUDA 13.5 · PipeWire 1.6.12 · Rust 1.100.1
 
-**The 2048-point music preset passed the live test with zero xruns. The
-256-point mode met the offline timing target, but the final live tests at
-9.33 ms had dropouts.** Use the default for music. The reported delays
-exclude Bluetooth, DAC buffering and the acoustics of the headphones.
+**The 2048-point music preset passed the live test with zero xruns.**
+Use the default for music. The earlier 256-point tests at 9.33 ms had
+dropouts. Results below retain the delays measured with each build.
+They exclude Bluetooth, DAC buffering and the acoustics of the headphones.
+
+## Horizon loudness and audio transitions
+
+17 December 2026 · RTX 5050 CUDA and Radeon 780M ZLUDA · 48 kHz · FFT 2048
+
+The test compares the music section of a synthetic stereo probe against
+its unprocessed input, at actual playback gain. Five variations change
+the spectral balance of the same passage. Positive differences mean
+Horizon played louder than bypass. The previous preset comes from
+`5c0fbff`. Both GPUs agreed on the new differences to 0.01 LU.
+
+| Mix | Previous difference (LU) | New difference (LU) | New peak (dBTP) |
+|---|---:|---:|---:|
+| Original | +1.39 | +0.51 | −2.20 |
+| Lower midrange | −6.69 | −0.38 | −5.25 |
+| Bright | −0.27 | +0.02 | −6.72 |
+| Bass | +1.99 | +0.99 | −6.42 |
+| Mixed | −1.64 | −0.07 | −5.97 |
+| Midrange | −0.83 | +0.04 | −5.22 |
+
+On the original probe, matching the two Horizon renders for loudness
+left a −0.17 dB change at 30–80 Hz and −0.28 dB at 1–4 kHz. The latter
+band's side-to-mid ratio changed by −0.02 dB. All five dynamics tests
+retained a 30.00 dB input span. The phase-offset stress test peaked at
+−1.29 dBTP with the limiter set to −1 dBTP. These checks cover the
+digital output. Perceived loudness still depends on the track and device.
+
+The private PipeWire graph switched between Apex, Horizon and bypass over
+30 seconds with zero xruns. Both channels measured 3,184 frames (66.33 ms)
+including 48 frames for the transition. Separate tests kept stereo audio
+running through simulated unplug, replug, NVIDIA loss and AMD worker exit.
+The callback tests inject missing and stale frames, check the fade slope
+and verify unity bypass through repeated misses.
+
+Reproduce from the repository root with NumPy and FFmpeg installed.
+For the AMD render, set `NAP_ZLUDA_DIR` as described in [ZLUDA.md](ZLUDA.md).
+
+```bash
+cargo build --workspace --release --locked --bins --examples
+python tests/verify_horizon.py
+target/release/nap-dynamics --preset apex-horizon
+cargo test --release --locked -p pw-nap --bin pw-nap
+NAP_TEST_DYNAMICS=1 pw-nap/tests/pipewire.sh --no-build
+```
 
 ## Apex dynamics and distortion
 

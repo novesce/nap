@@ -3,6 +3,7 @@ mod control;
 mod filter;
 mod hybrid;
 mod remote;
+mod transition;
 
 use std::cell::Cell;
 use std::path::PathBuf;

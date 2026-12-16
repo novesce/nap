@@ -147,7 +147,7 @@ fn main() -> Result<()> {
     pw::init();
     let quantum = std::env::var("NAP_QUANTUM")?.parse::<usize>()?;
     ensure!(matches!(quantum, 64 | 128 | 512), "unexpected quantum");
-    let expected = if quantum == 512 { 3136 } else { 448 };
+    let expected = if quantum == 512 { 3184 } else { 472 };
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let running = Rc::new(Cell::new(true));
     let stop = running.clone();

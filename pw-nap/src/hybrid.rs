@@ -326,7 +326,9 @@ impl Render {
         self.finish(true)
     }
 
-    pub fn process(&mut self, src: &[[f32; 2]], out: &mut [[f32; 2]]) -> Result<()> {
+    /// True means the entire hop is dry. The RT queue fades into it before
+    /// the first affected frame, even if the GPU disappeared mid-render.
+    pub fn process(&mut self, src: &[[f32; 2]], out: &mut [[f32; 2]]) -> Result<bool> {
         self.accept()?;
         if !self.state.failed.load(Ordering::Relaxed) && self.active.gpu.process(src, out).is_err()
         {
@@ -350,18 +352,20 @@ impl Render {
             }
         }
         let Some(next) = self.next.as_mut() else {
-            return Ok(());
+            return Ok(dry);
         };
         // A blocking hop on the previous graph may have outlived an unplug
         // or just reported loss of the same device during a preset switch.
         if !next.amd && (nvidia_lost() || self.state.battery.load(Ordering::Acquire)) {
-            return self.finish(false);
+            self.finish(false)?;
+            return Ok(dry);
         }
         if next.gpu.process(src, &mut self.scratch).is_err() {
             if !next.amd {
                 lost(0);
             }
-            return self.finish(false);
+            self.finish(false)?;
+            return Ok(dry);
         }
         for (frame, new) in out.iter_mut().zip(&self.scratch) {
             let wet =
@@ -374,7 +378,7 @@ impl Render {
         if self.progress >= self.dry.len() + self.fade {
             self.finish(true)?;
         }
-        Ok(())
+        Ok(dry && self.progress <= self.dry.len())
     }
 }
 

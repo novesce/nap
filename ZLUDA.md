@@ -124,9 +124,9 @@ NAP checks power every 100 ms on the control thread. It uses NVIDIA on AC
 (`1`) and AMD on battery (`0`) or if the file becomes unreadable. When AC
 returns, it waits for three stable seconds before switching back. Detected
 NVIDIA loss keeps the session on AMD even on AC (`nvidia_lost=1`).
-On unplug or NVIDIA loss, NAP keeps the PipeWire output open, plays
-delay-matched unprocessed audio while AMD starts and fades into the
-processed signal over 20 ms.
+On unplug or NVIDIA loss, NAP keeps the PipeWire output open. A short
+[crossfade](README.md#latency) brings in delay-matched unprocessed audio
+while AMD starts. NAP fades into the new processed signal over 20 ms.
 
 The private PipeWire tests simulate power changes and NVIDIA loss.
 Use `battery` for AMD alone or `1` to test both GPUs while plugged in.

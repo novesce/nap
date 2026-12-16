@@ -306,6 +306,39 @@ fn apex_preserves_quiet_instruments_and_midrange_image_across_levels() -> Result
 }
 
 #[test]
+fn bypass_loudness_matches_a_static_trim_without_leveling_the_music() -> Result<()> {
+    // Broadband stereo with a fixed interchannel difference. The level falls
+    // by 20 dB once the tracker has settled. Both channels should keep that
+    // contrast as well as their ratio. Neither passage reaches the limiter.
+    let p: NapParams =
+        serde_json::from_str(r#"{"bypass_loudness":true,"output_db":-2.5,"mono_bass_hz":0}"#)?;
+    let mut rng = 0x8d10_f6abu32;
+    let second = RATE as usize;
+    let input: Vec<_> = (0..6 * second)
+        .map(|i| {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            let x = rng as i32 as f32 / i32::MAX as f32;
+            let y = x * if i < 5 * second { 0.25 } else { 0.025 };
+            [y, y * 0.45]
+        })
+        .collect();
+    let output = render(&p, &input)?;
+    for channel in 0..2 {
+        for start in [4 * second, 5 * second] {
+            let power = |x: &[Stereo]| {
+                x[start..start + second]
+                    .iter()
+                    .map(|frame| f64::from(frame[channel]).powi(2))
+                    .sum::<f64>()
+            };
+            let delta = 10. * (power(&output) / power(&input)).log10();
+            assert!(delta.abs() < 0.12, "gain {delta} dB at frame {start}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn apex_avoids_repeated_gain_modulation_on_hot_bass_and_harmonics_on_treble() -> Result<()> {
     // Drive the peak guard with bass, then let it recover and check the
     // upper mids. The former exciter added audible second/third harmonics.

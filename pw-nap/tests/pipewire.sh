@@ -29,9 +29,9 @@ if [[ ${NAP_TEST_ROUTER:-0} == 1 || ${NAP_TEST_MODES:-0} == 1 || ${NAP_TEST_DYNA
 fi
 export NAP_QUANTUM=${NAP_QUANTUM:-128}
 case $NAP_QUANTUM in
-    64)  export FFT=256 CYCLES=2 DELAY=448 ;;
-    128) export FFT=256 CYCLES=1 DELAY=448 ;;
-    512) export FFT=2048 CYCLES=2 DELAY=3136 ;;
+    64)  export FFT=256 CYCLES=2 DELAY=472 ;;
+    128) export FFT=256 CYCLES=1 DELAY=472 ;;
+    512) export FFT=2048 CYCLES=2 DELAY=3184 ;;
     *) echo "NAP_QUANTUM must be 64, 128 or 512" >&2; exit 2 ;;
 esac
 cd "$(dirname -- "${BASH_SOURCE[0]}")/../.."
@@ -129,7 +129,7 @@ pw-dump | jq '{
     ports: [.[] | select(.info.props["port.alias"] // "" | startswith("NAP:")) |
         {name: .info.props["port.name"], format: .info.props["format.dsp"], latency: .info.params.Latency}]
 }' > graph.json
-jq -e --argjson cycles "$CYCLES" --argjson fixed "$((FFT + 64))" \
+jq -e --argjson cycles "$CYCLES" --argjson fixed "$((DELAY - CYCLES * NAP_QUANTUM))" \
     '.processing == [{quantum:$cycles,rate:$fixed,ns:0}] and (.ports|length) == 4 and
     all(.ports[]; .format == "32 bit float mono audio" and
         any(.latency[]; .minQuantum == $cycles and .maxQuantum == $cycles and .minRate == $fixed and .maxRate == $fixed))' \

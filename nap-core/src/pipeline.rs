@@ -96,7 +96,9 @@ impl Pipeline {
             stft: CudaFft::plan_1d(n as i32, CUFFT_R2C, 2, s.clone())?,
             istft: CudaFft::plan_1d(n as i32, CUFFT_C2R, 4, s.clone())?,
             block: s.alloc_zeros(4 * h)?,
-            state: s.alloc_zeros(11)?,
+            // Existing 11 DSP controls, four K-weighting filter histories
+            // of four samples each, and five loudness tracker values.
+            state: s.alloc_zeros(11 + 4 * 4 + 5)?,
             ir: s.clone_htod(&ir)?,
             past: s.alloc_zeros(parts as usize * 2 * (h + 1))?,
             freq: s.alloc_zeros(2 * (h + 1))?,
@@ -287,14 +289,26 @@ impl Pipeline {
 
     fn limit(&mut self, s: &Arc<CudaStream>) -> Result<()> {
         let h = self.n / 4;
+        let loudness = self.module.load_function("match_loudness")?;
         let detect = self.module.load_function("detect")?;
         let anticipate = self.module.load_function("anticipate")?;
         let release = self.module.load_function("release_gain")?;
         let finish = self.module.load_function("finish")?;
-        // SAFETY: 96 guard frames accommodate all 32 FIR taps for H+64
+        // SAFETY: one block meters one of four H-frame history slots and
+        // the H new frames at delay[96..], using state[11..32] and the
+        // existing 40 band records. The 96 guard frames accommodate all 32 FIR taps for H+64
         // peaks. H targets each read 64 peaks. A single thread updates the
         // release and hold state (8, 10). Finish writes exactly H pairs and saves 96 frames.
         unsafe {
+            s.launch_builder(&loudness)
+                .arg(&self.history)
+                .arg(&self.tick)
+                .arg(&mut self.delay)
+                .arg(&mut self.state)
+                .arg(&self.bands)
+                .arg(&self.params)
+                .arg(&h)
+                .launch(grid(128))?;
             s.launch_builder(&detect)
                 .arg(&self.delay)
                 .arg(&self.fir)

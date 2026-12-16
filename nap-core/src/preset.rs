@@ -83,6 +83,8 @@ pub struct NapParams {
     pub clarity: f32,
     /// Hold the clarity, presence and stereo detail contours independent of level.
     pub static_contour: bool,
+    /// Follow the original stereo program's K-weighted level before peak limiting.
+    pub bypass_loudness: bool,
     /// Default gain reduction time constant in milliseconds.
     pub attack_ms: f32,
     /// Default gain recovery time constant in milliseconds.
@@ -147,6 +149,7 @@ fn neutral() -> NapParams {
         dialogue: 0.0,
         clarity: 0.0,
         static_contour: false,
+        bypass_loudness: false,
         attack_ms: 10.0,
         release_ms: 150.0,
         compressor_threshold_db: -2.5,
@@ -835,9 +838,11 @@ mod tests {
     #[test]
     fn builtins_work_without_a_user_profile() -> Result<()> {
         let paths = PresetPaths::default();
+        assert!(!neutral().bypass_loudness);
         for (name, _) in BUILTINS {
             let p = paths.load(name)?;
             assert_eq!(p.bypass, name == "bypass");
+            assert_eq!(p.bypass_loudness, name == "apex-horizon", "{name}");
             assert!(p.ir.is_none());
             assert_eq!(paths.load(&format!("{name}.json"))?, p);
         }
@@ -908,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn horizon_shares_deep_eq_and_keeps_its_own_scene_and_dynamics() -> Result<()> {
+    fn horizon_keeps_deep_eq_with_one_lower_mid_adjustment_and_its_own_scene() -> Result<()> {
         let paths = PresetPaths::default();
         let deep = paths.load("apex-clarity-deep")?;
         let mut horizon = paths.load("apex-horizon")?;
@@ -924,7 +929,18 @@ mod tests {
         }
         let external: NapParams = serde_json::from_str(r#"{"oadec_scene":0.5,"ir":"head.sofa"}"#)?;
         assert!(external.validate().is_err());
-        assert_eq!(deep.eq, horizon.eq);
+        let mut expected = deep.eq;
+        expected.insert(
+            5,
+            EqBand {
+                channel: "both".into(),
+                kind: "bell".into(),
+                hz: 230.,
+                gain_db: 4.,
+                q: 1.85,
+            },
+        );
+        assert_eq!(expected, horizon.eq);
         assert_eq!(deep.width, horizon.width);
         assert_eq!(deep.clarity, horizon.clarity);
         assert_eq!(deep.spatial_detail, horizon.spatial_detail);

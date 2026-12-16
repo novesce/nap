@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::hybrid;
+use crate::{hybrid, transition::Transition};
 use anyhow::{Result, ensure};
 use nap_core::{Engine, LiveEngine, NapParams, PresetSender};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -17,6 +17,7 @@ type Stereo = [f32; 2];
 struct Frame {
     index: u64,
     samples: Stereo,
+    fallback: bool,
 }
 
 pub const MAX_QUANTUM: usize = 16384;
@@ -66,6 +67,7 @@ pub struct Realtime {
     output: Consumer<Frame>,
     dry: Box<[Stereo]>,
     cursor: u64,
+    transition: Transition,
     hop: usize,
     cycles: usize,
     pub algorithm: usize,
@@ -95,9 +97,9 @@ impl Processor {
             Self::Auto(e) => e.skipping_silence(),
         }
     }
-    fn process_hop(&mut self, src: &[Stereo], out: &mut [Stereo]) -> Result<()> {
+    fn process_hop(&mut self, src: &[Stereo], out: &mut [Stereo]) -> Result<bool> {
         match self {
-            Self::Fixed(e) => e.process_hop(src, out),
+            Self::Fixed(e) => e.process_hop(src, out).map(|()| false),
             Self::Auto(e) => e.process(src, out),
         }
     }
@@ -125,9 +127,9 @@ pub fn pipeline(format: Format, name: &str, priority: i32) -> Result<(Realtime, 
         let engine = format.prepare(name)?;
         let delay = engine.latency_frames();
         let (mut active, switches) = LiveEngine::pair(engine)?;
-        if !nap_core::using_zluda()
-            && std::env::var_os("NAP_NVIDIA_PCI").is_some_and(|v| !v.is_empty())
-        {
+        if nap_core::using_zluda() {
+            active.enable_silence_skip();
+        } else if std::env::var_os("NAP_NVIDIA_PCI").is_some_and(|v| !v.is_empty()) {
             active.enable_nvidia_guard()?;
             eprintln!("pw-nap: NVIDIA blocking sync and digital silence suppression enabled");
         }
@@ -136,6 +138,7 @@ pub fn pipeline(format: Format, name: &str, priority: i32) -> Result<(Realtime, 
     let capacity = (format.cycles() + 2) * MAX_QUANTUM + algorithm + format.hop();
     let (capture, input) = RingBuffer::new(capacity);
     let (output, playback) = RingBuffer::new(capacity);
+    let transition = Transition::new(format.rate, format.fft);
     let audio = Realtime {
         input: capture,
         output: playback,
@@ -143,7 +146,8 @@ pub fn pipeline(format: Format, name: &str, priority: i32) -> Result<(Realtime, 
         cursor: 0,
         hop: format.hop(),
         cycles: format.cycles(),
-        algorithm,
+        algorithm: algorithm + transition.delay(),
+        transition,
         stats: Arc::default(),
     };
     let worker = Worker {
@@ -157,8 +161,8 @@ pub fn pipeline(format: Format, name: &str, priority: i32) -> Result<(Realtime, 
 }
 
 impl Realtime {
-    /// Never wait for CUDA. On a missed deadline substitute delay-matched dry
-    /// audio for just the affected frames, then discard stale results.
+    /// Never wait for CUDA. Both late results and explicit GPU handoffs
+    /// enter the same delayed fade. Only an actual RT miss increments xruns.
     pub fn process(
         &mut self,
         count: usize,
@@ -166,7 +170,7 @@ impl Realtime {
         mut write: impl FnMut(usize, Stereo),
     ) {
         let buffer = self.hop + self.cycles * count;
-        let latency = buffer + self.algorithm;
+        let dry_delay = buffer + self.algorithm - self.transition.delay();
         let mut late = false;
         let mut full = false;
         for i in 0..count {
@@ -174,17 +178,28 @@ impl Realtime {
             let samples = read(i);
             let slot = index as usize % self.dry.len();
             self.dry[slot] = samples;
-            full |= self.input.push(Frame { index, samples }).is_err();
-            let sample = match index.checked_sub(buffer as u64) {
-                None => [0.0; 2],
-                Some(due) => self.take(due).unwrap_or_else(|| {
-                    late = true;
-                    index
-                        .checked_sub(latency as u64)
-                        .map_or([0.0; 2], |t| self.dry[t as usize % self.dry.len()])
-                }),
+            full |= self
+                .input
+                .push(Frame {
+                    index,
+                    samples,
+                    fallback: false,
+                })
+                .is_err();
+            let dry = index
+                .checked_sub(dry_delay as u64)
+                .map_or([0.; 2], |t| self.dry[t as usize % self.dry.len()]);
+            let wet = match index.checked_sub(buffer as u64) {
+                None => Some([0.; 2]),
+                Some(due) => match self.take(due) {
+                    Some(frame) => (!frame.fallback).then_some(frame.samples),
+                    None => {
+                        late = true;
+                        None
+                    }
+                },
             };
-            write(i, sample);
+            write(i, self.transition.push(wet, dry));
             self.cursor = index.wrapping_add(1);
         }
         self.stats.quantum.store(count as u64, Ordering::Relaxed);
@@ -197,12 +212,12 @@ impl Realtime {
         }
     }
 
-    fn take(&mut self, due: u64) -> Option<Stereo> {
+    fn take(&mut self, due: u64) -> Option<Frame> {
         while self.output.peek().ok()?.index < due {
             self.output.pop().ok()?;
         }
         if self.output.peek().ok()?.index == due {
-            self.output.pop().ok().map(|frame| frame.samples)
+            self.output.pop().ok()
         } else {
             None
         }
@@ -261,7 +276,7 @@ impl Worker {
             for (dst, frame) in source.iter_mut().zip(&batch) {
                 *dst = frame.samples;
             }
-            self.active.process_hop(&source, &mut rendered)?;
+            let fallback = self.active.process_hop(&source, &mut rendered)?;
             self.stats
                 .idle
                 .store(self.active.skipping_silence(), Ordering::Relaxed);
@@ -270,6 +285,7 @@ impl Worker {
             slow += u64::from(elapsed > budget);
             for (frame, samples) in batch.iter_mut().zip(&rendered) {
                 frame.samples = *samples;
+                frame.fallback = fallback;
             }
             ensure!(
                 self.output.push_entire_slice(&batch).is_ok(),
@@ -278,5 +294,90 @@ impl Worker {
         }
         eprintln!("CUDA worker max hop {longest:?}, {slow} over the hop budget");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn processing_preserves_time_through_late_results_and_renderer_failure() {
+        // One 1 ms fade spans six full callbacks at 192 kHz. The dry
+        // channel carries a ramp so any dropped or duplicated frame is visible.
+        let q = 32;
+        let hop = 128;
+        let engine = Engine::latency_for_hop(hop);
+        let transition = Transition::new(192000, 4 * hop);
+        let lookahead = transition.delay();
+        let size = 4096;
+        let (input, _capture) = RingBuffer::new(size);
+        let (mut rendered, output) = RingBuffer::new(size);
+        let mut rt = Realtime {
+            input,
+            output,
+            dry: vec![[0.; 2]; size].into_boxed_slice(),
+            cursor: 0,
+            hop,
+            cycles: 2,
+            algorithm: engine + lookahead,
+            transition,
+            stats: Arc::default(),
+        };
+        let buffer = hop + 2 * q;
+        let delay = buffer + rt.algorithm;
+        let dry = |i: usize| [i as f32 / size as f32, -0.25];
+        let result = |i: usize| {
+            let fallback = (1800..1920).contains(&i);
+            let samples = match i.checked_sub(engine) {
+                Some(k) if !fallback => [dry(k)[0], 0.25],
+                Some(_) => [0.91; 2], // flagged as unusable during handover
+                None => [0.; 2],
+            };
+            Frame {
+                index: i as u64,
+                samples,
+                fallback,
+            }
+        };
+        let mut last = 0.25;
+        for start in (0usize..3072).step_by(q) {
+            if let Some(due) = start.checked_sub(buffer) {
+                if due == 1056 {
+                    // Include the entire stale batch on the following callback.
+                    for i in 1024..1056 {
+                        assert!(rendered.push(result(i)).is_ok());
+                    }
+                }
+                if due != 1024 {
+                    for i in due..due + q {
+                        assert!(rendered.push(result(i)).is_ok());
+                    }
+                }
+            }
+            rt.process(
+                q,
+                |i| dry(start + i),
+                |i, frame| {
+                    let t = start + i;
+                    if t < delay {
+                        assert_eq!(frame, [0.; 2]);
+                        return;
+                    }
+                    assert_eq!(frame[0], dry(t - delay)[0]);
+                    let index = t - buffer - lookahead;
+                    if (1024..1056).contains(&index) || (1800..1920).contains(&index) {
+                        assert_eq!(frame[1], -0.25);
+                    }
+                    if index < 800 || (1300..1500).contains(&index) || index > 2200 {
+                        assert_eq!(frame[1], 0.25);
+                    }
+                    assert!((frame[1] - last).abs() < 0.004);
+                    last = frame[1];
+                },
+            );
+        }
+        assert_eq!(rt.stats.underruns.load(Ordering::Relaxed), 1);
+        assert_eq!(rt.stats.overruns.load(Ordering::Relaxed), 0);
     }
 }

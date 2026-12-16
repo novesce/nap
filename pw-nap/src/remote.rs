@@ -181,7 +181,9 @@ pub(crate) fn render(format: Format, preset: &str, priority: i32) -> Result<()> 
     nap_core::configure_backend()?;
     let zluda = nap_core::using_zluda();
     let mut engine = LiveEngine::single(format.prepare(preset)?);
-    if !zluda && env::var_os("NAP_NVIDIA_PCI").is_some_and(|value| !value.is_empty()) {
+    if zluda {
+        engine.enable_silence_skip();
+    } else if env::var_os("NAP_NVIDIA_PCI").is_some_and(|value| !value.is_empty()) {
         engine.enable_nvidia_guard()?;
     }
     let mut bytes = packet(format);

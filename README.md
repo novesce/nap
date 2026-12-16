@@ -303,9 +303,10 @@ following safeguards in the desktop service.
    `systemctl --user restart pw-nap.service`. For an older installation use
    `pw-gpudap.service`. Remove the line and restart to disable protection.
 
-The CUDA worker uses blocking synchronization and keeps its graphs loaded.
-Apex, Apex Horizon and bypass skip GPU submissions after five seconds of
-exact digital silence. `pw-nap --status` shows `idle=1` while this happens.
+The protected NVIDIA worker uses blocking synchronization and keeps its
+graphs loaded. With NVIDIA protection or AMD ZLUDA, Apex, Apex Horizon
+and bypass skip GPU submissions after five seconds of exact digital
+silence. `pw-nap --status` shows `idle=1` while this happens.
 The first nonzero sample resumes processing. Presets with a sub oscillator,
 external impulse response or slow adaptive processing continue running.
 
@@ -362,8 +363,20 @@ For stereo music, choose your headphones under **Preset scope**, then
 select **Apex Horizon**. It sits directly after **Apex Clarity Deep**.
 Use the previous and next buttons on the same passage to compare them.
 Try a centered singer with instruments panned far left and right.
-They share a bass EQ and stereo width. Horizon keeps the midrange lift
-steady as the music gets louder and leaves more headroom for peaks.
+They share the same deep bass filters and stereo width. Horizon adds a
+230 Hz bell to fill in the lower midrange and keeps the clarity lift
+steady as the music gets louder.
+
+Horizon also matches its loudness to bypass. The GPU compares the same
+passage before and after processing using K-weighted energy over roughly
+2.5 seconds. One gradual gain adjustment applies to both channels before
+peak limiting. It can raise a quiet mix or ease back a loud one. The
+adjustment stays between −1.35 and +4 dB and moves at most 1.5 dB per
+second during music. Very sparse passages and strong peaks can still
+differ from bypass. See the [measurements](VERIFICATION.md#horizon-loudness-and-audio-transitions).
+
+To enable this in a custom preset, set `"bypass_loudness": true`. It
+defaults to false and only Apex Horizon enables it among the built-ins.
 
 Horizon sends the difference between the stereo channels through
 [oadec-render](https://github.com/blast1see/oadec/tree/9592dc198e078647ff8e9ea0c5ed90c45185571d/crates/oadec-render).
@@ -396,13 +409,12 @@ Bluetooth output. The Apex versions add bass synthesis and increase center
 focus. The [comparison results](VERIFICATION.md#samsung-reference-comparison)
 explain what was measured and where the profiles differ.
 
-**Apex** and **Apex Horizon** preserve their original EQ curves, centered
-vocals and stereo detail. Both leave quiet and loud passages farther apart.
+**Apex** and **Apex Horizon** retain centered vocals and stereo detail.
+Both preserve the contrast between quiet and loud passages.
 They use the bass already in the recording. Sub-octave synthesis, harmonic
-excitation, transient enhancement, band compression, automatic leveling
-and adaptive EQ are off. The safety limiter can still reduce a loud peak.
-The two presets can sound quieter than older versions. Compare them at a
-similar listening level. Other built-in presets keep their original dynamics.
+excitation, transient enhancement, band compression, the fixed-target
+leveler and adaptive EQ are off. The safety limiter can still reduce a
+loud peak. Horizon's loudness matching follows the source level.
 
 In a custom JSON preset, `static_contour: true` fixes how much the clarity,
 presence and stereo detail curves depend on level. The stereo processor
@@ -578,9 +590,11 @@ boundary, waits out its delay and fades across 10 ms. A second request during
 the fade is rejected. Long IRs beyond preallocated capacity can require a
 new graph. Load those at startup to minimize deadline risk. Stop with Ctrl+C.
 
-The callback copies only stereo frames through two bounded lock-free SPSC
-queues. A dedicated worker executes the GPU stream. A missed deadline yields
-time-aligned dry audio and increments the counters. Check `--status` and
+The callback exchanges stereo frames with a GPU worker through two bounded
+lock-free SPSC queues. If processed audio arrives late, the callback fades
+to time-aligned dry audio and back. Both channels follow the same curve.
+The fade also covers the start of a GPU handoff. Only missed deadlines
+increment the underrun counter. Check `--status` and
 `pw-top` under your actual GPU load. The worker requests Linux round-robin
 priority 1 and falls back to regular scheduling if denied. Use
 `--worker-priority 0` to disable the request. Match the graph rate at startup.
@@ -590,18 +604,20 @@ The filter stops if the running graph changes sample rate.
 
 For FFT length N, the hop H is N/4. Choose a power of two from 256 to 8192.
 The engine's delay is 3H + 64 frames. PipeWire adds one hop for alignment
-and C cycles of the negotiated graph quantum Q. The filter advertises
-N + 64 + C × Q frames using SPA latency parameters. By default it requests
+and C cycles of the negotiated graph quantum Q. The callback buffers a
+further F frames to begin fading before a missing sample reaches the output.
+F is 1 ms rounded to whole frames, or 0.5 ms for FFT 256. The filter advertises
+N + 64 + C × Q + F frames using SPA latency parameters. By default it requests
 the larger of H and 128. A request of at least two hops uses C = 1.
 Smaller requests use C = 2 to allow for worker scheduling. PipeWire may
 negotiate a different Q. Read the actual delay from `--status`.
 
 | FFT | Hop | Requested and actual Q | C | Bin spacing at 48 kHz | Engine delay | Filter delay |
 |---:|---:|---:|---:|---:|---:|---:|
-| 256 | 64 | 128 | 1 | 187.5 Hz | 5.33 ms | 9.33 ms |
-| 256 | 64 | 64 | 2 | 187.5 Hz | 5.33 ms | 9.33 ms |
-| 256 | 64 | 256 | 1 | 187.5 Hz | 5.33 ms | 12.00 ms |
-| 2048 (default) | 512 | 512 | 2 | 23.44 Hz | 33.33 ms | 65.33 ms |
+| 256 | 64 | 128 | 1 | 187.5 Hz | 5.33 ms | 9.83 ms |
+| 256 | 64 | 64 | 2 | 187.5 Hz | 5.33 ms | 9.83 ms |
+| 256 | 64 | 256 | 1 | 187.5 Hz | 5.33 ms | 12.50 ms |
+| 2048 (default) | 512 | 512 | 2 | 23.44 Hz | 33.33 ms | 66.33 ms |
 
 The 2048 default prioritizes bass and EQ resolution. Its 512-frame hop alone
 takes 10.67 ms at 48 kHz. For sub-10 ms filter delay, use FFT 256 and a
@@ -658,7 +674,8 @@ attenuation are optional.
    generator drives its quadratic and cubic terms from a separate spectrum
    that falls to zero by 0.15 times the sample rate to limit aliasing.
 4. Uniform partitioned stereo convolution runs as a 2×2 matrix on the GPU.
-   A linked lookahead limiter uses four phases with a 32-tap interpolator
+   Optional bypass loudness matching follows convolution. A linked
+   lookahead limiter uses four phases with a 32-tap interpolator
    and 0.25 dB of margin below the selected ceiling. Bypass keeps the actual
    FFT, overlap-add, identity convolution and fixed delay, disabling gain
    changes and limiting.
@@ -699,6 +716,7 @@ python tests/verify_modes.py
 python tests/verify_hybrid.py
 python tests/verify_apex.py
 python tests/verify_apex.py --swept
+python tests/verify_horizon.py
 python tests/listen/build.py
 NAP_TEST_ROUTER=1 pw-nap/tests/pipewire.sh
 NAP_TEST_MODES=1 pw-nap/tests/pipewire.sh

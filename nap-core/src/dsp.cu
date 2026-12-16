@@ -9,7 +9,8 @@ enum control {
 	SUB, LEVEL, EXCITE, PRESENCE, CAP, RECOVER, TRACK,
 	MUSIC_EQ, MUSIC_TRACK, MUSIC_SLEW, BASS_RESERVE, BASS_RELEASE, DETAIL,
 	EQ_PERSISTENCE, ACTIVITY_TRACK, DIALOGUE, CLARITY, OADEC_SCENE,
-	STATIC_CONTOUR, HOLD, DYNAMICS,
+	STATIC_CONTOUR, HOLD, MATCH_LOUDNESS, POWER_RATE, GAIN_RATE,
+	K_B0, K_B1, K_B2, K_A1, K_A2, RLB_K, RLB_R, RLB_SCALE, DYNAMICS,
 };
 
 enum { BAND_STATE = 7, BAND_CONTROLS = 7 };
@@ -523,6 +524,107 @@ extern "C" __global__ void assemble(const float *block, float2 *tail,
 static __device__ float stereo_peak(float2 v)
 {
 	return fmaxf(fabsf(v.x), fabsf(v.y));
+}
+
+/* Read aligned samples before loudness compensation. Keep both
+ * stages of K-weighting out of the signal path. Each channel owns its
+ * filter state across hops, including the 64-frame low latency mode. */
+static __device__ float weighted_energy(const float2 *src, unsigned channel,
+				       unsigned h, float *s, const float *p)
+{
+	float a = s[0], b = s[1], c = s[2], d = s[3], sum = 0.f;
+	for (unsigned i = 0; i < h; ++i) {
+		float x = channel ? src[i].y : src[i].x;
+		float shelf = p[K_B0] * x + a;
+		a = (p[K_B1] * x + b) - p[K_A1] * shelf;
+		b = p[K_B2] * x - p[K_A2] * shelf;
+
+		float high = (shelf - p[RLB_R] * c - d) * p[RLB_SCALE];
+		float band = c + p[RLB_K] * high;
+		c = band + p[RLB_K] * high;
+		d += 2.f * p[RLB_K] * band;
+		sum += high * high;
+	}
+	s[0] = a;
+	s[1] = b;
+	s[2] = c;
+	s[3] = d;
+	return sum / h;
+}
+
+/* Compare the same passage before and after processing, never to a fixed
+ * target level. Avoid learning a gain from isolated notes, silence and
+ * spatial nulls. The 45 ms input band meters already exist for shaping. */
+static __device__ float program_gain(float dry, float wet, float *s, const float *bands,
+				    const float *p, unsigned h, bool limiting)
+{
+	enum { DRY, WET, ACTIVE, QUIET, TRIM };
+	float seconds = h / p[RATE];
+	if (dry < 1.e-7f) {
+		s[QUIET] += h;
+		/* Forget a previous song in a gap. Finish before idle skipping. */
+		if (s[QUIET] > p[RATE]) {
+			s[DRY] = s[WET] = s[ACTIVE] = 0.f;
+			s[TRIM] -= fminf(2.f * seconds, fmaxf(-2.f * seconds, s[TRIM]));
+		}
+		return s[TRIM];
+	}
+	s[QUIET] = 0.f;
+	if (wet < 1.e-7f || wet < dry * 0.03125f || wet > dry * 32.f)
+		return s[TRIM];
+
+	float peak = 0.f;
+	for (unsigned b = 0; b < BANDS; ++b)
+		peak = fmaxf(peak, bands[b * BAND_STATE]);
+	unsigned active = 0;
+	for (unsigned b = 0; b < BANDS; ++b)
+		active += bands[b * BAND_STATE] > peak * 0.02f;
+	if (active < 9)
+		return s[TRIM];
+
+	s[DRY] += p[POWER_RATE] * (dry - s[DRY]);
+	s[WET] += p[POWER_RATE] * (wet - s[WET]);
+	s[ACTIVE] = fminf(p[RATE], s[ACTIVE] + h);
+	if (s[ACTIVE] < 0.2f * p[RATE])
+		return s[TRIM];
+
+	float target = 10.f * log10f(s[DRY] / s[WET]);
+	/* Limit the trim, especially on bass-heavy songs, and keep the
+	 * meter from chasing gain reduction on hot transients. */
+	target = fminf(4.f, fmaxf(-1.35f, target));
+	if (limiting)
+		target = fminf(target, s[TRIM]);
+	float difference = target - s[TRIM];
+	if (fabsf(difference) > 0.08f)
+		s[TRIM] += fminf(1.5f * seconds, fmaxf(-1.5f * seconds, difference * p[GAIN_RATE]));
+	return s[TRIM];
+}
+
+extern "C" __global__ void match_loudness(const float2 *history, const unsigned *tick,
+					  float2 *delay, float *state, const float *bands,
+					  const float *p, unsigned h)
+{
+	if (p[BYPASS] || !p[MATCH_LOUDNESS])
+		return;
+	/* frame() wrote slot tick[0]. Overlap-add yields the audio three
+	 * hops earlier, still in the next slot. The limiter delay has not
+	 * yet been applied. Never change samples in the 96-frame prefix. */
+	const float2 *dry = history + ((tick[0] + 1) & 3) * h;
+	float2 *wet = delay + 96;
+	unsigned i = threadIdx.x;
+	__shared__ float energy[4], start, step;
+	if (i < 4)
+		energy[i] = weighted_energy(i < 2 ? dry : wet, i & 1, h, state + 11 + 4 * i, p);
+	__syncthreads();
+	if (!i) {
+		start = exp2f(state[31] / 6.0206f);
+		float db = program_gain(energy[0] + energy[1], energy[2] + energy[3],
+					state + 27, bands, p, h, state[8] > 0.001f);
+		step = (exp2f(db / 6.0206f) - start) / h;
+	}
+	__syncthreads();
+	for (; i < h; i += blockDim.x)
+		wet[i] = mul(wet[i], start + (i + 1) * step);
 }
 
 /* History includes 32 guard samples before the 64-frame delayed output. */
